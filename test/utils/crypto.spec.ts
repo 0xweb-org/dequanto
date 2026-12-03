@@ -6,6 +6,8 @@ import { Fixtures } from '../Fixtures';
 import { $cryptoImpl } from 'dequanto/utils/$crypto';
 import { $buffer } from 'dequanto/utils/$buffer';
 import alot from 'alot';
+import { strict as assert } from 'assert';
+import { createCipheriv, createHash } from 'crypto';
 
 const implementations = [
     new $cryptoImpl.Node(),
@@ -13,6 +15,59 @@ const implementations = [
 ];
 
 UTest.create({
+    async 'should exchange GCM and CTR ciphertexts between implementations' () {
+        const secret = 'mypassword';
+        const message = 'A message spanning multiple AES blocks: 0123456789abcdef';
+        for (const algorithm of [undefined, 'aes-256-gcm', 'aes-256-ctr'] as const) {
+            for (const sender of implementations) {
+                const encrypted = await sender.encrypt(message, { secret, algorithm, encoding: 'hex' });
+                eq_($buffer.fromHex(encrypted).length, message.length + 16 + (algorithm === 'aes-256-ctr' ? 0 : 16));
+                for (const receiver of implementations) {
+                    eq_(await receiver.decrypt(encrypted, { secret, algorithm, encoding: 'utf8' }), message);
+                }
+            }
+        }
+    },
+
+    async 'should read legacy CTR and Web Crypto GCM layouts' () {
+        const secret = 'legacy password';
+        const key = createHash('sha256').update(secret).digest();
+        const iv = new Uint8Array(16).fill(0xff);
+        const message = 'Legacy data spanning multiple blocks to exercise counter carry';
+        const cipher = createCipheriv('aes-256-ctr', key, iv);
+        const ctr = $buffer.concat([iv, cipher.update(message), cipher.final()]);
+        const webKey = await crypto.subtle.importKey('raw', key, 'AES-GCM', false, ['encrypt']);
+        const gcm = $buffer.concat([iv, new Uint8Array(await crypto.subtle.encrypt(
+            { name: 'AES-GCM', iv }, webKey, $buffer.fromString(message)
+        ))]);
+        for (const impl of implementations) {
+            eq_(await impl.decrypt(ctr, { secret, algorithm: 'aes-256-ctr', encoding: 'utf8' }), message);
+            eq_(await impl.decrypt(gcm, { secret, encoding: 'utf8' }), message);
+            await assert.rejects(impl.decrypt(ctr, { secret }));
+        }
+    },
+
+    async 'should reject unauthenticated GCM data and invalid keys' () {
+        const secret = new Uint8Array(32).fill(1);
+        for (const sender of implementations) {
+            const encrypted = await sender.encrypt('authenticated message', { secret });
+            for (const receiver of implementations) {
+                eq_(await receiver.decrypt(encrypted, { secret, encoding: 'utf8' }), 'authenticated message');
+                await assert.rejects(receiver.decrypt(encrypted, { secret: new Uint8Array(32).fill(2) }));
+                for (const index of [0, 16, encrypted.length - 1]) {
+                    const tampered = new Uint8Array(encrypted);
+                    tampered[index] ^= 1;
+                    await assert.rejects(receiver.decrypt(tampered, { secret }));
+                }
+                for (const length of [0, 16, 32, encrypted.length - 1]) {
+                    await assert.rejects(receiver.decrypt(encrypted.slice(0, length), { secret }));
+                }
+            }
+            await assert.rejects(sender.encrypt('message', { secret: new Uint8Array(16) }));
+            await assert.rejects(sender.encrypt('message', { secret, algorithm: 'unknown' as any }));
+        }
+    },
+
     async 'should calculate HMAC with raw keys' () {
         // RFC 2202 and RFC 4231, test case 1.
         let vectors = [

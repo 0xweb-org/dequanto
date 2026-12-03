@@ -28,6 +28,8 @@ interface ICrypto {
 
 interface IEncryptionParams {
     secret: string | Uint8Array
+    /** Defaults to AES-256-GCM. Select CTR explicitly for legacy, unauthenticated ciphertexts. */
+    algorithm?: 'aes-256-gcm' | 'aes-256-ctr'
     encoding?: 'binary' | 'hex' | 'utf8'
 }
 
@@ -38,7 +40,10 @@ interface IHmacParams {
     encoding?: 'binary' | 'hex'
 }
 
-const CIPHER_ALGO = 'aes-256-ctr';
+type CipherAlgorithm = NonNullable<IEncryptionParams['algorithm']>;
+// Preserve the existing Web Crypto GCM and Node CTR IV layout.
+const IV_LENGTH = 16;
+const TAG_LENGTH = 16;
 
 abstract class CryptoBase implements ICrypto {
     abstract randomBytes(size: number): Uint8Array;
@@ -90,7 +95,9 @@ abstract class CryptoBase implements ICrypto {
         $require.notEmpty(secret, `Secret must be a non-empty`);
         const bufferSecret = await this.prepareSecret(secret);
 
-        let encrypted = await this.encryptInner(buffer, bufferSecret);
+        const algorithm = utils.getAlgorithm(opts);
+        $require.eq(bufferSecret.length, 32, 'AES-256 requires a 32-byte key');
+        let encrypted = await this.encryptInner(buffer, bufferSecret, algorithm);
         switch (opts.encoding) {
             case 'hex':
                 return $buffer.toHex(encrypted);
@@ -111,7 +118,10 @@ abstract class CryptoBase implements ICrypto {
         $require.gt(secret.length, 0, `Secret must be a non-empty`);
         const bufferSecret = await this.prepareSecret(secret);
 
-        let decrypted = await this.decryptInner(buffer, bufferSecret);
+        const algorithm = utils.getAlgorithm(opts);
+        $require.eq(bufferSecret.length, 32, 'AES-256 requires a 32-byte key');
+        $require.gt(buffer.length, IV_LENGTH + (algorithm === 'aes-256-gcm' ? TAG_LENGTH : 0), 'Invalid encrypted buffer length');
+        let decrypted = await this.decryptInner(buffer, bufferSecret, algorithm);
         switch (opts.encoding) {
             case 'hex':
                 return $buffer.toHex(decrypted);
@@ -122,8 +132,8 @@ abstract class CryptoBase implements ICrypto {
         }
     }
 
-    protected abstract encryptInner (buffer: Uint8Array, secret: Uint8Array): Promise<Uint8Array>;
-    protected abstract decryptInner (buffer: Uint8Array, secret: Uint8Array): Promise<Uint8Array>;
+    protected abstract encryptInner (buffer: Uint8Array, secret: Uint8Array, algorithm: CipherAlgorithm): Promise<Uint8Array>;
+    protected abstract decryptInner (buffer: Uint8Array, secret: Uint8Array, algorithm: CipherAlgorithm): Promise<Uint8Array>;
     protected abstract sha1Inner (buffer: Uint8Array): Promise<Uint8Array>;
     protected abstract hmacInner (buffer: Uint8Array, secret: Uint8Array, algorithm: IHmacParams['algorithm']): Promise<Uint8Array>;
     protected abstract sha256Inner (buffer: Uint8Array): Promise<Uint8Array>;
@@ -153,43 +163,42 @@ namespace WebCryptoImpl {
             /** use this.crypto.subtle.importKey */
             throw new Error("Method not implemented");
         }
-        async encryptInner(buffer: Uint8Array, secret: Uint8Array): Promise<Uint8Array> {
-            const key = await this._getEncryptionKey(secret);
-            const iv = this.randomBytes(16);
+        async encryptInner(buffer: Uint8Array, secret: Uint8Array, algorithm: CipherAlgorithm): Promise<Uint8Array> {
+            const key = await this._getEncryptionKey(secret, algorithm);
+            const iv = this.randomBytes(IV_LENGTH);
             const cipherText = await this.crypto.subtle.encrypt(
-                {
-                    name: 'AES-GCM',
-                    iv,
-                },
+                this._getCipherParams(algorithm, iv),
                 key,
                 buffer
             );
             const encrypted = $buffer.concat([iv, new Uint8Array(cipherText)]);
             return encrypted;
         }
-        async decryptInner(buffer: Uint8Array, secret: Uint8Array): Promise<Uint8Array> {
+        async decryptInner(buffer: Uint8Array, secret: Uint8Array, algorithm: CipherAlgorithm): Promise<Uint8Array> {
 
-            const key = await this._getEncryptionKey(secret);
-            const iv = buffer.slice(0, 16);
-            const encrypted = buffer.slice(16);
+            const key = await this._getEncryptionKey(secret, algorithm);
+            const iv = buffer.slice(0, IV_LENGTH);
+            const encrypted = buffer.slice(IV_LENGTH);
 
-            const output = await crypto.subtle.decrypt(
-                {
-                  name: 'AES-GCM',
-                  iv: iv,
-                },
+            const output = await this.crypto.subtle.decrypt(
+                this._getCipherParams(algorithm, iv),
                 key,
                 encrypted
               );
             return new Uint8Array(output);
         }
-        private async _getEncryptionKey(secret: Uint8Array): Promise<CryptoKey> {
+        private _getCipherParams(algorithm: CipherAlgorithm, iv: Uint8Array): AesGcmParams | AesCtrParams {
+            return algorithm === 'aes-256-gcm'
+                ? { name: 'AES-GCM', iv, tagLength: TAG_LENGTH * 8 }
+                : { name: 'AES-CTR', counter: iv, length: 128 };
+        }
+        private async _getEncryptionKey(secret: Uint8Array, algorithm: CipherAlgorithm): Promise<CryptoKey> {
 
             const secretKey = await this.crypto.subtle.importKey('raw', secret, {
-                name: 'AES-GCM',
+                name: algorithm === 'aes-256-gcm' ? 'AES-GCM' : 'AES-CTR',
                 length: 256,
             },
-                true,
+                false,
                 ['encrypt', 'decrypt']
             );
             return secretKey;
@@ -228,22 +237,32 @@ namespace NodeCryptoImpl {
             return this.crypto.createECDH(curve);
         }
 
-        protected async encryptInner(buffer: Uint8Array, secret: Uint8Array): Promise<Uint8Array> {
+        protected async encryptInner(buffer: Uint8Array, secret: Uint8Array, algorithm: CipherAlgorithm): Promise<Uint8Array> {
             $require.gt(buffer.length, 0, `Buffer to encrypt must be a non-empty`);
 
             const key = secret;
-            const iv = this.crypto.randomBytes(16);
-            const cipher = this.crypto.createCipheriv(CIPHER_ALGO, key, iv);
+            const iv = this.crypto.randomBytes(IV_LENGTH);
+            if (algorithm === 'aes-256-gcm') {
+                const cipher = this.crypto.createCipheriv(algorithm, key, iv, { authTagLength: TAG_LENGTH });
+                const ciphertext = $buffer.concat([cipher.update(buffer), cipher.final()]);
+                return $buffer.concat([iv, ciphertext, cipher.getAuthTag()]);
+            }
+            const cipher = this.crypto.createCipheriv(algorithm, key, iv);
 
             const cipherText = cipher.update(buffer);
             const encrypted = $buffer.concat([iv, cipherText, cipher.final()]);
             return encrypted;
         }
-        protected async decryptInner(buffer: Uint8Array, secret: Uint8Array): Promise<Uint8Array> {
+        protected async decryptInner(buffer: Uint8Array, secret: Uint8Array, algorithm: CipherAlgorithm): Promise<Uint8Array> {
             const key = secret;
-            const iv = buffer.slice(0, 16);
-            const decipher = this.crypto.createDecipheriv(CIPHER_ALGO, key, iv);
-            const cipherBuf = buffer.slice(16);
+            const iv = buffer.slice(0, IV_LENGTH);
+            if (algorithm === 'aes-256-gcm') {
+                const decipher = this.crypto.createDecipheriv(algorithm, key, iv, { authTagLength: TAG_LENGTH });
+                decipher.setAuthTag(buffer.slice(-TAG_LENGTH));
+                return $buffer.concat([decipher.update(buffer.slice(IV_LENGTH, -TAG_LENGTH)), decipher.final()]);
+            }
+            const decipher = this.crypto.createDecipheriv(algorithm, key, iv);
+            const cipherBuf = buffer.slice(IV_LENGTH);
             const output = $buffer.concat([decipher.update(cipherBuf), decipher.final()]);
             return output;
         }
@@ -272,6 +291,13 @@ export const $cryptoImpl = {
 
 
 namespace utils {
+    export function getAlgorithm(opts: IEncryptionParams): CipherAlgorithm {
+        const algorithm = opts.algorithm ?? 'aes-256-gcm';
+        if (algorithm !== 'aes-256-gcm' && algorithm !== 'aes-256-ctr') {
+            throw new Error(`Unsupported encryption algorithm: ${algorithm}`);
+        }
+        return algorithm;
+    }
     export function toBuffer (mix: string | TEth.Hex | Uint8Array) {
         if (typeof mix === 'string' && $is.HexBytes32(mix) === false) {
             return $buffer.fromString(mix);
