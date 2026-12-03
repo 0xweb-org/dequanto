@@ -18,6 +18,7 @@ module.exports = {
                             "atma-io": "./node_modules/atma-io/lib/esm/browser/io.mjs",
                             "appcfg": "./node_modules/appcfg/lib/esm/browser/appcfg.mjs",
                             "@noble/hashes/pbkdf2": "./node_modules/@noble/hashes/esm/pbkdf2.js",
+                            "@noble/hashes/scrypt": "./node_modules/@noble/hashes/esm/scrypt.js",
                             "@noble/hashes/sha3": "./node_modules/@noble/hashes/esm/sha3.js",
                             "@noble/hashes/crypto": "./node_modules/@noble/hashes/esm/crypto.js",
                             "@noble/hashes/sha256": "./node_modules/@noble/hashes/esm/sha256.js",
