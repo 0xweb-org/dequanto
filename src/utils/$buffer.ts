@@ -58,8 +58,7 @@ abstract class BufferBase implements IBufferUtils {
             return $buffer.fromBigInt(mix);
         }
 
-        console.error(mix);
-        throw new Error(`Unexpected buffer type: ${mix} (${typeof mix})`);
+        throw new Error(`Unexpected buffer type: ${typeof mix}`);
     }
     toBigInt(buffer: Uint8Array): bigint {
         let result = 0n;
@@ -75,7 +74,7 @@ abstract class BufferBase implements IBufferUtils {
         }
 
         if (value < 0n) {
-            throw new Error(`Cannot convert negative ${value} to Uint8Array`);
+            throw new Error('Cannot convert a negative value to Uint8Array');
         }
         if (value === 0n) {
             return new Uint8Array([ 0 ]);

@@ -261,9 +261,9 @@ export namespace $sig {
     }
 
     export namespace $key {
-        export async function encrypt (key: TEth.Hex, secret: string) {
+        export async function encrypt (key: TEth.Hex, password: string) {
             let encrypted = await $crypto.encrypt(key, {
-                secret,
+                password,
                 keyDerivation: 'scrypt',
                 algorithm: 'aes-256-gcm',
                 encoding: 'hex'
@@ -743,8 +743,10 @@ export namespace KeyUtils {
     }
     async function decrypt (hex: TEth.Hex, secret: string, keyDerivation: 'sha256' | 'scrypt') {
         try {
+            // Preserve p1's historical raw-key detection; p2 always treats the PIN as a password.
+            const credentials = keyDerivation === 'sha256' ? { secret } : { password: secret };
             return await $crypto.decrypt(hex, {
-                secret,
+                ...credentials,
                 keyDerivation,
                 algorithm: 'aes-256-gcm',
                 encoding: 'hex',

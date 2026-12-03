@@ -30,8 +30,14 @@ interface ICrypto {
     decrypt(buffer: string | Uint8Array, opts: IDecryptionParams & { encoding: 'utf8' | 'base64' }): Promise<string>
 }
 
-interface IEncryptionParams {
-    secret: string | Uint8Array
+type IEncryptionParams = {
+
+    /** Legacy password or the raw key. */
+    secret?: string | Uint8Array
+
+    /** Always interpreted as UTF-8 text and passed through the selected password KDF. */
+    password?: string
+
     /** Defaults to AES-256-GCM. Select CTR explicitly for legacy, unauthenticated ciphertexts. */
     algorithm?: 'aes-256-gcm' | 'aes-256-ctr'
     /** Passwords default to salted scrypt. Use sha256 explicitly for old ciphertexts.
@@ -42,7 +48,7 @@ interface IEncryptionParams {
     encoding?: 'binary' | 'hex' | 'base64' | 'utf8'
 }
 
-interface IDecryptionParams extends IEncryptionParams {
+type IDecryptionParams = IEncryptionParams & {
     /** Encoding of string ciphertext input; defaults to hex. */
     inputEncoding?: 'hex' | 'base64'
     /** Plaintext output encoding. UTF-8 is supported and is not deprecated. */
@@ -114,12 +120,11 @@ abstract class CryptoBase implements ICrypto {
     async encrypt(mix: string | TEth.Hex | Uint8Array, opts: IEncryptionParams) {
         const buffer = utils.toBuffer(mix);
         $require.gt(buffer.length, 0, `Buffer to encrypt must be a non-empty`);
-        const secret = opts.secret;
-        $require.notEmpty(secret, `Secret must be a non-empty`);
+        const { secret, isPassword } = utils.getSecret(opts);
         const algorithm = utils.getAlgorithm(opts);
-        const salted = utils.usesScrypt(opts);
+        const salted = utils.usesScrypt(opts, isPassword);
         const salt = salted ? this.randomBytes(SALT_LENGTH) : undefined;
-        const bufferSecret = await this.prepareSecret(secret, salt);
+        const bufferSecret = await this.prepareSecret(secret, isPassword, salt);
         $require.eq(bufferSecret.length, 32, 'AES-256 requires a 32-byte key');
         let encrypted = await this.encryptInner(buffer, bufferSecret, algorithm);
         if (salted) {
@@ -142,6 +147,9 @@ abstract class CryptoBase implements ICrypto {
     decrypt(buffer: string | Uint8Array, opts: IDecryptionParams & { encoding: 'hex' }): Promise<TEth.Hex>
     decrypt(buffer: string | Uint8Array, opts: IDecryptionParams & { encoding: 'utf8' | 'base64' }): Promise<string>
     async decrypt(mix: string | Uint8Array, opts: IDecryptionParams) {
+        if (typeof mix !== 'string' && !(mix instanceof Uint8Array)) {
+            throw new Error('Ciphertext must be a string or Uint8Array');
+        }
         if (opts.inputEncoding != null && opts.inputEncoding !== 'hex' && opts.inputEncoding !== 'base64') {
             throw new Error(`Unsupported ciphertext encoding: ${opts.inputEncoding}`);
         }
@@ -150,11 +158,10 @@ abstract class CryptoBase implements ICrypto {
         }
         let buffer = $buffer.ensure(mix);
         $require.gt(buffer?.length, 0, `Buffer to decrypt must be a non-empty`);
-        const secret = opts.secret;
-        $require.gt(secret.length, 0, `Secret must be a non-empty`);
+        const { secret, isPassword } = utils.getSecret(opts);
         const algorithm = utils.getAlgorithm(opts);
         let salt: Uint8Array;
-        if (utils.usesScrypt(opts)) {
+        if (utils.usesScrypt(opts, isPassword)) {
             if (!PASSWORD_HEADER.every((byte, i) => buffer[i] === byte)) {
                 throw new Error('Invalid password ciphertext header. For legacy data, select keyDerivation: "sha256" explicitly.');
             }
@@ -162,7 +169,7 @@ abstract class CryptoBase implements ICrypto {
             buffer = buffer.slice(PASSWORD_HEADER.length + SALT_LENGTH);
         }
         $require.gt(buffer.length, IV_LENGTH + (algorithm === 'aes-256-gcm' ? TAG_LENGTH : 0), 'Invalid encrypted buffer length');
-        const bufferSecret = await this.prepareSecret(secret, salt);
+        const bufferSecret = await this.prepareSecret(secret, isPassword, salt);
         $require.eq(bufferSecret.length, 32, 'AES-256 requires a 32-byte key');
         let decrypted = await this.decryptInner(buffer, bufferSecret, algorithm);
         switch (opts.encoding) {
@@ -187,9 +194,9 @@ abstract class CryptoBase implements ICrypto {
         return scryptAsync(password, salt, { ...SCRYPT_PARAMS, dkLen: 32 });
     }
 
-    private async prepareSecret (secret: string | TEth.Hex | Uint8Array, salt?: Uint8Array): Promise<Uint8Array> {
-        if (typeof secret === 'string' && $is.HexBytes32(secret) === false) {
-            let buffer = $buffer.fromString(secret);
+    private async prepareSecret (secret: string | Uint8Array, isPassword: boolean, salt?: Uint8Array): Promise<Uint8Array> {
+        if (isPassword) {
+            let buffer = $buffer.fromString(secret as string);
             if (salt != null) {
                 return this.derivePassword(buffer, salt);
             }
@@ -355,12 +362,32 @@ export const $cryptoImpl = {
 
 
 namespace utils {
-    export function usesScrypt(opts: IEncryptionParams): boolean {
+    export function getSecret(opts: IEncryptionParams): { secret: string | Uint8Array, isPassword: boolean } {
+        if (opts.password != null) {
+            if (opts.secret != null) {
+                throw new Error(`Provide exactly one of password or secret`);
+            }
+            if (typeof opts.password !== 'string' || opts.password.length === 0) {
+                throw new Error(`Password must be a non-empty string`);
+            }
+            return { secret: opts.password, isPassword: true };
+        }
+
+        const secret = opts.secret;
+        if (secret == null
+            || !(typeof secret === 'string' || secret instanceof Uint8Array)
+            || secret.length === 0) {
+            throw new Error(`Secret must be a non-empty string or Uint8Array`);
+        }
+        const isPassword = typeof secret === 'string' && !$is.HexBytes32(secret);
+        return { secret, isPassword };
+    }
+    export function usesScrypt(opts: IEncryptionParams, isPassword: boolean): boolean {
         const derivation = opts.keyDerivation ?? 'scrypt';
         if (derivation !== 'scrypt' && derivation !== 'sha256') {
             throw new Error(`Unsupported key derivation: ${derivation}`);
         }
-        return derivation === 'scrypt' && typeof opts.secret === 'string' && !$is.HexBytes32(opts.secret);
+        return derivation === 'scrypt' && isPassword;
     }
     export function getAlgorithm(opts: IEncryptionParams): CipherAlgorithm {
         const algorithm = opts.algorithm ?? 'aes-256-gcm';
@@ -370,6 +397,9 @@ namespace utils {
         return algorithm;
     }
     export function toBuffer (mix: string | TEth.Hex | Uint8Array) {
+        if (typeof mix !== 'string' && !(mix instanceof Uint8Array)) {
+            throw new Error('Crypto input must be a string or Uint8Array');
+        }
         if (typeof mix === 'string' && $is.HexBytes32(mix) === false) {
             return $buffer.fromString(mix);
         }

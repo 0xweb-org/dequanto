@@ -328,6 +328,22 @@ UTest.create({
             $config.set('pin', previousPin);
         }
     },
+    async 'check with encrypted key and hex password' () {
+        const account = $sig.$account.generate();
+        const password = '0x' + 'ab'.repeat(32);
+        const previousPin = $config.get('pin');
+        try {
+            $config.set('pin', password);
+            const p2 = await $sig.$key.encrypt(account.key, password);
+            eq_(await $crypto.decrypt(p2.substring(3), { password, encoding: 'hex' }), account.key);
+            eq_(await $sig.$account.getAddressFromKey(p2), account.address);
+            // Older p1 keys may have treated a hex-looking PIN as a raw key.
+            const p1 = `p1:${await $crypto.encrypt(account.key, { secret: password, keyDerivation: 'sha256', encoding: 'hex' })}` as const;
+            eq_(await $sig.$account.getAddressFromKey(p1), account.address);
+        } finally {
+            $config.set('pin', previousPin);
+        }
+    },
     'accounts': {
         async 'get an address from a private key' () {
             let account = $sig.$account.generate();

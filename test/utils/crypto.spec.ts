@@ -18,6 +18,73 @@ const implementations = [
 UTest.create({
     $config: { timeout: 60_000 },
 
+    async 'should reject malformed inputs without exposing credentials' () {
+        const marker = 'synthetic-sensitive-value';
+        let coerced = false;
+        const invalid = {
+            secret: marker,
+            toString() { coerced = true; return marker; },
+        };
+        const originalError = console.error;
+        const logs: unknown[][] = [];
+        console.error = (...args) => { logs.push(args); };
+        try {
+            for (const impl of implementations) {
+                for (const value of [invalid, [marker], -123_456n, 123, true, null, undefined]) {
+                    const input = value as any;
+                    const safeError = (error: Error) => !error.message.includes(marker)
+                        && !error.message.includes('123456');
+                    await assert.rejects(impl.hmac('message', { secret: input, algorithm: 'SHA-256' }), safeError);
+                    await assert.rejects(impl.hmac(input, { secret: 'valid secret', algorithm: 'SHA-256' }), safeError);
+                    await assert.rejects(impl.sha1(input), safeError);
+                    await assert.rejects(impl.sha256(input), safeError);
+                    await assert.rejects(impl.encrypt(input, { password: 'valid password' }), safeError);
+                    await assert.rejects(impl.decrypt(input, { password: 'valid password' }), safeError);
+                }
+                await assert.rejects(impl.encrypt('message', { password: marker, secret: marker }),
+                    error => error.message === 'Provide exactly one of password or secret');
+            }
+            assert.throws(() => $buffer.ensure(invalid as any), /Unexpected buffer type: object/);
+            assert.throws(() => $buffer.ensure(-123_456n), error => !error.message.includes('123456'));
+            eq_(logs.length, 0);
+            eq_(coerced, false);
+        } finally {
+            console.error = originalError;
+        }
+    },
+
+    async 'should derive explicit passwords even when they look like raw keys' () {
+        const password = '0x' + 'ab'.repeat(32);
+        const message = 'explicit password';
+        for (const sender of implementations) {
+            for (const keyDerivation of ['scrypt', 'sha256'] as const) {
+                const encrypted = await sender.encrypt(message, { password, keyDerivation });
+                const offset = keyDerivation === 'scrypt' ? 20 : 0;
+                const key = keyDerivation === 'scrypt'
+                    ? scryptSync(password, encrypted.slice(4, 20), 32, { N: 131_072, r: 8, p: 1, maxmem: 256 * 1_024 * 1_024 })
+                    : createHash('sha256').update(password, 'utf8').digest();
+                const decipher = createDecipheriv('aes-256-gcm', key, encrypted.slice(offset, offset + 16));
+                decipher.setAuthTag(encrypted.slice(-16));
+                eq_($buffer.toString($buffer.concat([decipher.update(encrypted.slice(offset + 16, -16)), decipher.final()])), message);
+                for (const receiver of implementations) {
+                    eq_(await receiver.decrypt(encrypted, { password, keyDerivation, encoding: 'utf8' }), message);
+                    await assert.rejects(receiver.decrypt(encrypted, { secret: password, keyDerivation }));
+                }
+            }
+            const legacy = await sender.encrypt(message, { secret: 'normal password' });
+            eq_(await sender.decrypt(legacy, { password: 'normal password', encoding: 'utf8' }), message);
+        }
+    },
+
+    async 'should reject missing ambiguous or invalid credentials' () {
+        for (const impl of implementations) {
+            for (const opts of [{}, { password: 'password', secret: 'secret' }, { password: '' }, { password: null }, { password: new Uint8Array(32) }, { secret: null }, { secret: new Uint8Array() }]) {
+                await assert.rejects(impl.encrypt('data', opts as any));
+                await assert.rejects(impl.decrypt(new Uint8Array(64), opts as any));
+            }
+        }
+    },
+
     async 'should exchange Base64 ciphertext without losing binary data' () {
         const secret = new Uint8Array(32).fill(9);
         for (const algorithm of ['aes-256-gcm', 'aes-256-ctr'] as const) {
