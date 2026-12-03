@@ -3,6 +3,7 @@ import { $buffer } from './$buffer';
 import { $require } from './$require';
 import { $is } from './$is';
 import { scryptAsync } from '@noble/hashes/scrypt';
+import { $logger } from './$logger';
 
 interface ICrypto {
     randomBytes(size: number): Uint8Array;
@@ -20,11 +21,13 @@ interface ICrypto {
 
     encrypt(buffer: string | TEth.Hex | Uint8Array, opts: IEncryptionParams & { encoding?: undefined | 'binary' }): Promise<Uint8Array>
     encrypt(buffer: string | TEth.Hex | Uint8Array, opts: IEncryptionParams & { encoding: 'hex' }): Promise<TEth.Hex>
+    encrypt(buffer: string | TEth.Hex | Uint8Array, opts: IEncryptionParams & { encoding: 'base64' }): Promise<string>
+    /** @deprecated UTF-8 can corrupt ciphertext. Use base64, hex or binary instead. */
     encrypt(buffer: string | TEth.Hex | Uint8Array, opts: IEncryptionParams & { encoding: 'utf8' }): Promise<string>
 
-    decrypt(buffer: TEth.Hex | Uint8Array, opts: IEncryptionParams & { encoding?: undefined | 'binary' }): Promise<Uint8Array>
-    decrypt(buffer: TEth.Hex | Uint8Array, opts: IEncryptionParams & { encoding: 'hex' }): Promise<TEth.Hex>
-    decrypt(buffer: TEth.Hex | Uint8Array, opts: IEncryptionParams & { encoding: 'utf8' }): Promise<string>
+    decrypt(buffer: string | Uint8Array, opts: IDecryptionParams & { encoding?: undefined | 'binary' }): Promise<Uint8Array>
+    decrypt(buffer: string | Uint8Array, opts: IDecryptionParams & { encoding: 'hex' }): Promise<TEth.Hex>
+    decrypt(buffer: string | Uint8Array, opts: IDecryptionParams & { encoding: 'utf8' | 'base64' }): Promise<string>
 }
 
 interface IEncryptionParams {
@@ -35,7 +38,15 @@ interface IEncryptionParams {
      * Raw Uint8Array / 32-byte hex keys bypass password derivation.
      */
     keyDerivation?: 'scrypt' | 'sha256'
-    encoding?: 'binary' | 'hex' | 'utf8'
+    /** Output encoding. UTF-8 ciphertext output is deprecated; use base64 or hex. */
+    encoding?: 'binary' | 'hex' | 'base64' | 'utf8'
+}
+
+interface IDecryptionParams extends IEncryptionParams {
+    /** Encoding of string ciphertext input; defaults to hex. */
+    inputEncoding?: 'hex' | 'base64'
+    /** Plaintext output encoding. UTF-8 is supported and is not deprecated. */
+    encoding?: 'binary' | 'hex' | 'base64' | 'utf8'
 }
 
 interface IHmacParams {
@@ -97,6 +108,8 @@ abstract class CryptoBase implements ICrypto {
 
     encrypt(mix: string | TEth.Hex | Uint8Array, opts: IEncryptionParams & { encoding?: undefined | 'binary' }): Promise<Uint8Array>
     encrypt(mix: string | TEth.Hex | Uint8Array, opts: IEncryptionParams & { encoding: 'hex' }): Promise<TEth.Hex>
+    encrypt(mix: string | TEth.Hex | Uint8Array, opts: IEncryptionParams & { encoding: 'base64' }): Promise<string>
+    /** @deprecated UTF-8 can corrupt ciphertext. Use base64, hex or binary instead. */
     encrypt(mix: string | TEth.Hex | Uint8Array, opts: IEncryptionParams & { encoding: 'utf8' }): Promise<string>
     async encrypt(mix: string | TEth.Hex | Uint8Array, opts: IEncryptionParams) {
         const buffer = utils.toBuffer(mix);
@@ -115,17 +128,26 @@ abstract class CryptoBase implements ICrypto {
         switch (opts.encoding) {
             case 'hex':
                 return $buffer.toHex(encrypted);
+            case 'base64':
+                return $buffer.toBase64(encrypted);
             case 'utf8':
+                $logger.warn('$crypto.encrypt: encoding "utf8" is deprecated and can corrupt ciphertext. Use "base64", "hex" or "binary" instead.');
                 return $buffer.toString(encrypted);
             default:
                 return encrypted;
         }
     }
 
-    decrypt(buffer: TEth.Hex | Uint8Array, opts: IEncryptionParams & { encoding?: undefined | 'binary' }): Promise<Uint8Array>
-    decrypt(buffer: TEth.Hex | Uint8Array, opts: IEncryptionParams & { encoding: 'hex' }): Promise<TEth.Hex>
-    decrypt(buffer: TEth.Hex | Uint8Array, opts: IEncryptionParams & { encoding: 'utf8' }): Promise<string>
-    async decrypt(mix: TEth.Hex | Uint8Array, opts: IEncryptionParams) {
+    decrypt(buffer: string | Uint8Array, opts: IDecryptionParams & { encoding?: undefined | 'binary' }): Promise<Uint8Array>
+    decrypt(buffer: string | Uint8Array, opts: IDecryptionParams & { encoding: 'hex' }): Promise<TEth.Hex>
+    decrypt(buffer: string | Uint8Array, opts: IDecryptionParams & { encoding: 'utf8' | 'base64' }): Promise<string>
+    async decrypt(mix: string | Uint8Array, opts: IDecryptionParams) {
+        if (opts.inputEncoding != null && opts.inputEncoding !== 'hex' && opts.inputEncoding !== 'base64') {
+            throw new Error(`Unsupported ciphertext encoding: ${opts.inputEncoding}`);
+        }
+        if (typeof mix === 'string' && opts.inputEncoding === 'base64') {
+            mix = $buffer.fromBase64(mix);
+        }
         let buffer = $buffer.ensure(mix);
         $require.gt(buffer?.length, 0, `Buffer to decrypt must be a non-empty`);
         const secret = opts.secret;
@@ -146,6 +168,8 @@ abstract class CryptoBase implements ICrypto {
         switch (opts.encoding) {
             case 'hex':
                 return $buffer.toHex(decrypted);
+            case 'base64':
+                return $buffer.toBase64(decrypted);
             case 'utf8':
                 return $buffer.toString(decrypted, 'utf8');
             default:

@@ -5,6 +5,8 @@ import { TEth } from 'dequanto/models/TEth';
 interface IBufferUtils {
     fromHex(hex: string | TEth.Hex): Uint8Array
     toHex(buffer: Uint8Array): TEth.Hex
+    fromBase64(value: string): Uint8Array
+    toBase64(buffer: Uint8Array): string
 
     fromString(string: string, encoding?: BufferEncoding): Uint8Array
     toString(buffer: Uint8Array, encoding?: BufferEncoding): string
@@ -21,6 +23,8 @@ export type TBytes = Uint8Array;
 abstract class BufferBase implements IBufferUtils {
     abstract fromHex(hex: string | TEth.Hex): Uint8Array
     abstract toHex(buffer: Uint8Array): TEth.Hex
+    abstract fromBase64(value: string): Uint8Array
+    abstract toBase64(buffer: Uint8Array): string
 
     abstract fromString(string: string, encoding?: BufferEncoding): Uint8Array
     abstract toString(buffer: Uint8Array, encoding?: BufferEncoding): string
@@ -96,6 +100,12 @@ abstract class BufferBase implements IBufferUtils {
 
 
 class NodeBufferUtils extends BufferBase {
+    fromBase64(value: string): Uint8Array {
+        return Buffer.from(utils.validateBase64(value), 'base64');
+    }
+    toBase64(buffer: Uint8Array): string {
+        return Buffer.from(buffer).toString('base64');
+    }
     fromString(str: string, encoding?: BufferEncoding): Uint8Array {
         return Buffer.from(str, encoding ?? 'utf8');
     }
@@ -124,6 +134,16 @@ const HEX_DIGITS = {
 };
 
 class WebBufferUtils extends BufferBase  {
+    fromBase64(value: string): Uint8Array {
+        return Uint8Array.from(atob(utils.validateBase64(value)), char => char.charCodeAt(0));
+    }
+    toBase64(buffer: Uint8Array): string {
+        let binary = '';
+        for (const byte of buffer) {
+            binary += String.fromCharCode(byte);
+        }
+        return btoa(binary);
+    }
     fromString(string: string, encoding?: string): Uint8Array {
         if (encoding != null && /utf\-?8/.test(encoding) === false) {
             throw new Error(`Only UTF8 Encoding supported`);
@@ -175,6 +195,13 @@ class WebBufferUtils extends BufferBase  {
 }
 
 namespace utils {
+    export function validateBase64(value: string): string {
+        // Node's decoder otherwise silently ignores invalid characters; keep both runtimes consistent.
+        if (!/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(value)) {
+            throw new Error('Invalid Base64 buffer');
+        }
+        return value;
+    }
     export function normalizeHex(hex: string) {
         if (hex.startsWith('0x')) {
             hex = hex.substring(2);

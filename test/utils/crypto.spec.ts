@@ -5,6 +5,7 @@ import { File } from 'atma-io'
 import { Fixtures } from '../Fixtures';
 import { $cryptoImpl } from 'dequanto/utils/$crypto';
 import { $buffer } from 'dequanto/utils/$buffer';
+import { $logger } from 'dequanto/utils/$logger';
 import alot from 'alot';
 import { strict as assert } from 'assert';
 import { createCipheriv, createDecipheriv, createHash, scryptSync } from 'crypto';
@@ -16,6 +17,52 @@ const implementations = [
 
 UTest.create({
     $config: { timeout: 60_000 },
+
+    async 'should exchange Base64 ciphertext without losing binary data' () {
+        const secret = new Uint8Array(32).fill(9);
+        for (const algorithm of ['aes-256-gcm', 'aes-256-ctr'] as const) {
+            for (const sender of implementations) {
+                // Cover every byte value and all three Base64 padding cases.
+                for (const length of [256, 257, 258]) {
+                    const message = Uint8Array.from({ length }, (_, i) => i % 256);
+                    const encrypted = await sender.encrypt(message, { secret, algorithm, encoding: 'base64' });
+                    eq_(Buffer.from(encrypted, 'base64').toString('base64'), encrypted);
+                    for (const receiver of implementations) {
+                        eq_(await receiver.decrypt(encrypted, { secret, algorithm, inputEncoding: 'base64', encoding: 'hex' }), $buffer.toHex(message));
+                        eq_(await receiver.decrypt(encrypted, { secret, algorithm, inputEncoding: 'base64', encoding: 'base64' }), Buffer.from(message).toString('base64'));
+                    }
+                }
+            }
+        }
+        for (const impl of implementations) {
+            const encrypted = await impl.encrypt('salted password data', { secret: 'password', encoding: 'base64' });
+            eq_(await impl.decrypt(encrypted, { secret: 'password', inputEncoding: 'base64', encoding: 'utf8' }), 'salted password data');
+            for (const invalid of ['***=', 'abc', 'a===', 'abcd=']) {
+                await assert.rejects(impl.decrypt(invalid, { secret, inputEncoding: 'base64' }), /Invalid Base64/);
+            }
+        }
+    },
+
+    async 'should warn only for deprecated UTF-8 ciphertext output' () {
+        const originalWarn = $logger.warn;
+        const warnings: string[] = [];
+        $logger.warn = message => { warnings.push(message); };
+        try {
+            for (const impl of implementations) {
+                const secret = new Uint8Array(32).fill(4);
+                const encrypted = await impl.encrypt('plaintext', { secret, encoding: 'base64' });
+                eq_(await impl.decrypt(encrypted, { secret, inputEncoding: 'base64', encoding: 'utf8' }), 'plaintext');
+            }
+            eq_(warnings.length, 0);
+            for (const impl of implementations) {
+                eq_(typeof await impl.encrypt('plaintext', { secret: new Uint8Array(32), encoding: 'utf8' }), 'string');
+            }
+            eq_(warnings.length, 2);
+            eq_(warnings.every(message => message.includes('deprecated') && message.includes('base64')), true);
+        } finally {
+            $logger.warn = originalWarn;
+        }
+    },
 
     async 'should derive salted password keys interoperably' () {
         const secret = 'a longer password with Unicode: \u00e4\u03bb';
