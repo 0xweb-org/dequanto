@@ -262,8 +262,13 @@ export namespace $sig {
 
     export namespace $key {
         export async function encrypt (key: TEth.Hex, secret: string) {
-            let encrypted = await $crypto.encrypt(key, { secret, encoding: 'hex'});
-            return `p1:${encrypted}`;
+            let encrypted = await $crypto.encrypt(key, {
+                secret,
+                keyDerivation: 'scrypt',
+                algorithm: 'aes-256-gcm',
+                encoding: 'hex'
+            });
+            return `p2:${encrypted}` as const;
         }
     }
 
@@ -688,10 +693,10 @@ export namespace $sig {
     };
 }
 
-type TKey = TEth.Hex | `p1:0x${string}`;
+type TKey = TEth.Hex | `p${1 | 2}:0x${string}`;
 
 export namespace KeyUtils {
-    const rgx = /^p1:/
+    const rgx = /^p([12]):/
 
     export async function withKey <TReturn> (account: TEth.EoAccount, fn: (account: TEth.EoAccount) => TReturn): Promise<TReturn> {
         let encryptionMatch = rgx.exec(account.key);
@@ -700,15 +705,17 @@ export namespace KeyUtils {
         }
         let secret = resolveSecret();
         let hex = account.key.substring(encryptionMatch[0].length) as TEth.Hex;
+        // p1 uses the legacy SHA-256 password derivation; p2 uses salted scrypt.
+        const keyDerivation = encryptionMatch[1] === '1' ? 'sha256' : 'scrypt';
         let key: TEth.Hex;
         try {
-            key = await decrypt(hex, secret);
+            key = await decrypt(hex, secret, keyDerivation);
         } catch (error) {
             if (secret.includes(':') === false) {
                 throw error
             }
             // will throw if invalid
-            key = await decrypt(hex, secret.substring(secret.lastIndexOf(':') + 1));
+            key = await decrypt(hex, secret.substring(secret.lastIndexOf(':') + 1), keyDerivation);
         }
         let accountDecrypted = {
             address: account.address,
@@ -734,10 +741,12 @@ export namespace KeyUtils {
         }
         throw new Error('Account key is encrypted, please provide a PIN to unlock it.');
     }
-    async function decrypt (hex: TEth.Hex, secret: string) {
+    async function decrypt (hex: TEth.Hex, secret: string, keyDerivation: 'sha256' | 'scrypt') {
         try {
             return await $crypto.decrypt(hex, {
                 secret,
+                keyDerivation,
+                algorithm: 'aes-256-gcm',
                 encoding: 'hex',
             });
         } catch (error) {

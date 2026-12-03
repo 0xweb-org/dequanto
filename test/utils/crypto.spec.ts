@@ -7,7 +7,7 @@ import { $cryptoImpl } from 'dequanto/utils/$crypto';
 import { $buffer } from 'dequanto/utils/$buffer';
 import alot from 'alot';
 import { strict as assert } from 'assert';
-import { createCipheriv, createHash } from 'crypto';
+import { createCipheriv, createDecipheriv, createHash, scryptSync } from 'crypto';
 
 const implementations = [
     new $cryptoImpl.Node(),
@@ -15,8 +15,58 @@ const implementations = [
 ];
 
 UTest.create({
+    $config: { timeout: 60_000 },
+
+    async 'should derive salted password keys interoperably' () {
+        const secret = 'a longer password with Unicode: \u00e4\u03bb';
+        const message = 'private data';
+        for (const sender of implementations) {
+            const encrypted = await sender.encrypt(message, { secret });
+            eq_($buffer.toHex(encrypted.slice(0, 4)), '0x64717301');
+            eq_(encrypted.length, 4 + 16 + 16 + message.length + 16);
+            const salt = encrypted.slice(4, 20);
+            // Independent native derivation/decryption verifies the persisted format and work factors.
+            const key = scryptSync(secret, salt, 32, { N: 131_072, r: 8, p: 1, maxmem: 256 * 1_024 * 1_024 });
+            const decipher = createDecipheriv('aes-256-gcm', key, encrypted.slice(20, 36));
+            decipher.setAuthTag(encrypted.slice(-16));
+            eq_($buffer.toString($buffer.concat([decipher.update(encrypted.slice(36, -16)), decipher.final()])), message);
+            for (const receiver of implementations) {
+                eq_(await receiver.decrypt($buffer.toHex(encrypted), { secret, keyDerivation: 'scrypt', encoding: 'utf8' }), message);
+                await assert.rejects(receiver.decrypt(encrypted, { secret: 'wrong password' }));
+                const tampered = new Uint8Array(encrypted);
+                tampered[4] ^= 1;
+                await assert.rejects(receiver.decrypt(tampered, { secret }));
+                const badVersion = new Uint8Array(encrypted);
+                badVersion[3] = 2;
+                await assert.rejects(receiver.decrypt(badVersion, { secret }), /header/);
+                for (const length of [4, 19, 20, 36, 52]) {
+                    await assert.rejects(receiver.decrypt(encrypted.slice(0, length), { secret }));
+                }
+                await assert.rejects(receiver.decrypt(encrypted, { secret, keyDerivation: 'sha256' }));
+            }
+            const other = await sender.encrypt(message, { secret });
+            notEq_($buffer.toHex(other.slice(4, 20)), $buffer.toHex(salt));
+        }
+    },
+
+    async 'should support scrypt with CTR and preserve raw hex keys' () {
+        const [node, web] = implementations;
+        const secret = 'password';
+        const encrypted = await node.encrypt('legacy cipher with new KDF', { secret, algorithm: 'aes-256-ctr' });
+        eq_(await web.decrypt(encrypted, { secret, algorithm: 'aes-256-ctr', encoding: 'utf8' }), 'legacy cipher with new KDF');
+        const key = new Uint8Array(32).fill(7);
+        const hex = $buffer.toHex(key);
+        for (const impl of implementations) {
+            const raw = await impl.encrypt('raw key', { secret: hex });
+            eq_(raw.length, 16 + 7 + 16);
+            eq_(await node.decrypt(raw, { secret: key, encoding: 'utf8' }), 'raw key');
+            await assert.rejects(impl.encrypt('data', { secret, keyDerivation: 'unknown' as any }));
+            await assert.rejects(impl.decrypt(raw, { secret, keyDerivation: 'unknown' as any }));
+        }
+    },
+
     async 'should exchange GCM and CTR ciphertexts between implementations' () {
-        const secret = 'mypassword';
+        const secret = new Uint8Array(32).fill(3);
         const message = 'A message spanning multiple AES blocks: 0123456789abcdef';
         for (const algorithm of [undefined, 'aes-256-gcm', 'aes-256-ctr'] as const) {
             for (const sender of implementations) {
@@ -41,9 +91,20 @@ UTest.create({
             { name: 'AES-GCM', iv }, webKey, $buffer.fromString(message)
         ))]);
         for (const impl of implementations) {
-            eq_(await impl.decrypt(ctr, { secret, algorithm: 'aes-256-ctr', encoding: 'utf8' }), message);
-            eq_(await impl.decrypt(gcm, { secret, encoding: 'utf8' }), message);
+            eq_(await impl.decrypt(ctr, { secret, keyDerivation: 'sha256', algorithm: 'aes-256-ctr', encoding: 'utf8' }), message);
+            eq_(await impl.decrypt(gcm, { secret, keyDerivation: 'sha256', encoding: 'utf8' }), message);
             await assert.rejects(impl.decrypt(ctr, { secret }));
+            await assert.rejects(impl.decrypt(gcm, { secret }));
+            // Explicit legacy encryption stays readable without a salt/header by old consumers.
+            for (const algorithm of ['aes-256-gcm', 'aes-256-ctr'] as const) {
+                const legacy = await impl.encrypt(message, { secret, keyDerivation: 'sha256', algorithm });
+                const decipher = createDecipheriv(algorithm, key, legacy.slice(0, 16));
+                if (algorithm === 'aes-256-gcm') {
+                    (decipher as import('crypto').DecipherGCM).setAuthTag(legacy.slice(-16));
+                }
+                const ciphertext = algorithm === 'aes-256-gcm' ? legacy.slice(16, -16) : legacy.slice(16);
+                eq_($buffer.toString($buffer.concat([decipher.update(ciphertext), decipher.final()])), message);
+            }
         }
     },
 

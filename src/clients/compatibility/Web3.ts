@@ -67,7 +67,7 @@ class Web3EthAccounts {
 class Web3EthWallet {
     $accounts: EoAccount[] = []
 
-    async add (key: TEth.Hex | `p1:${TEth.Hex}`) {
+    async add (key: TEth.Hex | `p${1 | 2}:${TEth.Hex}`) {
         const account = <EoAccount> {
             address: await $sig.$account.getAddressFromKey(key),
             key,

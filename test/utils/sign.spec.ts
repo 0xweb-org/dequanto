@@ -9,6 +9,7 @@ import { TxDataBuilder } from 'dequanto/txs/TxDataBuilder';
 import { TEth } from 'dequanto/models/TEth';
 import { $crypto } from 'dequanto/utils/$crypto';
 import { $config } from 'dequanto/utils/$config';
+import { strict as assert } from 'assert';
 
 
 const account = {
@@ -302,16 +303,30 @@ UTest.create({
     async 'check with encrypted key' () {
         let account = $sig.$account.generate();
         let pss = '012345';
-
-        let accountEncrypted = {
-            address: null,
-            key: `p1:${await $crypto.encrypt(account.key, { secret: pss, encoding: 'hex' })}`
+        const previousPin = $config.get('pin');
+        const p1 = `p1:${await $crypto.encrypt(account.key, { secret: pss, keyDerivation: 'sha256', encoding: 'hex' })}` as const;
+        const p2 = await $sig.$key.encrypt(account.key, pss);
+        eq_(p2.startsWith('p2:'), true);
+        try {
+            for (const key of [p1, p2]) {
+                const accountEncrypted = { address: account.address, key };
+                $config.set('pin', pss);
+                const signature = await $sig.signMessage('Hello', accountEncrypted);
+                eq_(await $sig.recoverMessage('Hello', signature), account.address);
+                eq_(await $sig.$account.getAddressFromKey(key), account.address);
+                // The prefixed-PIN retry must retain the selected derivation.
+                $config.set('pin', `prefix:${pss}`);
+                eq_(await $sig.$account.getAddressFromKey(key), account.address);
+                $config.set('pin', 'wrong password');
+                await assert.rejects($sig.signMessage('Hello', accountEncrypted), /Invalid secret/);
+            }
+            $config.set('pin', pss);
+            // Prefixes select the format explicitly; do not retry another derivation.
+            await assert.rejects($sig.$account.getAddressFromKey(`p1:${p2.substring(3)}`), /Invalid secret/);
+            await assert.rejects($sig.$account.getAddressFromKey(`p2:${p1.substring(3)}`), /Invalid secret/);
+        } finally {
+            $config.set('pin', previousPin);
         }
-        $config.set('pin', pss);
-
-        let signature = await $sig.signMessage('Hello', accountEncrypted as any);
-        let recovered = await $sig.recoverMessage('Hello', signature);
-        eq_(recovered, account.address);
     },
     'accounts': {
         async 'get an address from a private key' () {

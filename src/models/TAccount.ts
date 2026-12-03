@@ -14,7 +14,7 @@ export interface IAccount {
     platform?: TPlatform
 
     address?: TAddress
-    key?: TEth.Hex | `p1:0x${string}`;
+    key?: TEth.Hex | `p${1 | 2}:0x${string}`;
 }
 
 export interface IAccountTx extends IAccount {
@@ -24,7 +24,7 @@ export interface IAccountTx extends IAccount {
 
 export interface EoAccount extends IAccount {
     type?: 'eoa' | 'impersonated'
-    key?: TEth.Hex | `p1:0x${string}`
+    key?: TEth.Hex | `p${1 | 2}:0x${string}`
     /** Custom web3 signer or name of a globally registered signing handler. */
     signer?: IRpcSigner | string
 }
