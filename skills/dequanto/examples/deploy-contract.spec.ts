@@ -4,7 +4,7 @@ import { Deployments } from 'dequanto/contracts/deploy/Deployments';
 import { Generator } from 'dequanto/gen/Generator';
 import { $account } from 'dequanto/utils/$account';
 import { $require } from 'dequanto/utils/$require';
-import { File } from 'atma-io';
+import { Directory, File } from 'atma-io';
 
 // In a Hardhat project, include the @0xweb/hardhat plugin in hardhat.config.*.
 // See https://github.com/0xweb-org/hardhat for plugin setup.
@@ -14,6 +14,11 @@ import { File } from 'atma-io';
 declare const include: any;
 
 UTest.create({
+    async $before () {
+        if (await Directory.existsAsync('./test/tmp/')) {
+            await Directory.removeAsync('./test/tmp/');
+        }
+    },
     async 'deploy a generated contract class with Deployments.ensure' () {
         const { client, deployer, FooContract } = await getContractClass();
         const deployments = new Deployments(client, deployer, {

@@ -61,6 +61,10 @@ UTest.create({
             24576295: {
                 nr: 24576295,
                 date: new Date('2026-03-03T10:19:59Z'),
+            },
+            24576296: {
+                nr: 24576296,
+                date: new Date('2026-03-03T10:20:11Z'),
             }
         };
         const blockData = block[info.block];
