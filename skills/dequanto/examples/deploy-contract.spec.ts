@@ -15,8 +15,8 @@ declare const include: any;
 
 UTest.create({
     async $before () {
-        if (await Directory.existsAsync('./test/tmp/')) {
-            await Directory.removeAsync('./test/tmp/');
+        if (await Directory.existsAsync('./test/tmp/ai-examples/')) {
+            await Directory.removeAsync('./test/tmp/ai-examples/');
         }
     },
     async 'deploy a generated contract class with Deployments.ensure' () {
@@ -59,6 +59,8 @@ UTest.create({
 
 async function getContractClass () {
     const client = await Web3ClientFactory.getAsync('hh:memory');
+    // Test-only isolation: an earlier example may have forked the shared provider.
+    await client.debug.reset({});
     const deployer = $account.generate('deployer');
     await client.debug.setBalance(deployer.address, BigInt(1e18));
 

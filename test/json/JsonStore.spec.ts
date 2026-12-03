@@ -99,6 +99,10 @@ UTest.create({
         },
     },
     'watchers': {
+        $after () {
+            File.unwatch('./test/tmp/json-store-test.json');
+            File.unwatch('./test/tmp/json-store-test-object.json');
+        },
         async 'array' () {
             let path = `./test/tmp/json-store-test.json`;
             let data = [
@@ -120,7 +124,7 @@ UTest.create({
                 key: x => x.id,
                 watchFs: true
             });
-            let dataFromB = await storeA.getAll();
+            let dataFromB = await storeB.getAll();
             deepEq_(data, dataFromB);
 
 
@@ -153,7 +157,7 @@ UTest.create({
                 path: path,
                 watchFs: true
             });
-            let dataFromB = await storeA.get();
+            let dataFromB = await storeB.get();
             deepEq_(data, dataFromB);
 
 
