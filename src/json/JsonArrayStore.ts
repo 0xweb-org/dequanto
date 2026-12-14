@@ -140,6 +140,12 @@ export class JsonArrayStore<T> {
         this.hash = null;
     }
 
+    cleanCache () {
+        this.fs.cleanCache();
+        this.array = null;
+        this.hash = null;
+    }
+
     private onStoreChanged () {
         this.array = null;
         this.hash = null;

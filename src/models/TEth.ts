@@ -1,4 +1,4 @@
-import type { ZodiacAccount as TZodiacAccount } from './TAccount';
+import type { IntentAccount as TIntentAccount, ZodiacAccount as TZodiacAccount } from './TAccount';
 import type { RpcTypes } from 'dequanto/rpc/Rpc'
 import { TPlatform } from './TPlatform'
 
@@ -139,7 +139,7 @@ export namespace TEth {
 
 
     export interface IAccount {
-        type?: 'eoa' | 'safe' | 'erc4337' | 'timelock' | 'impersonated' | 'zodiac'
+        type?: 'eoa' | 'safe' | 'erc4337' | 'timelock' | 'impersonated' | 'zodiac' | 'intent'
         name?: string
         address?: Address
         platform?: Platform
@@ -160,6 +160,8 @@ export namespace TEth {
     }
 
     export interface ZodiacAccount extends TZodiacAccount {}
+
+    export interface IntentAccount extends TIntentAccount {}
 
     export interface SafeAccount extends IAccount {
         type: 'safe'

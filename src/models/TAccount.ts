@@ -10,6 +10,7 @@ export interface IAccount {
         | 'timelock'
         | 'impersonated'
         | 'zodiac'
+        | 'intent'
     name?: string
     platform?: TPlatform
 
@@ -19,6 +20,11 @@ export interface IAccount {
 
 export interface IAccountTx extends IAccount {
     value?: number | string | bigint;
+}
+
+/** An account for recording transaction intents for external review and submission. */
+export interface IntentAccount extends IAccount {
+    type: 'intent'
 }
 
 
@@ -84,4 +90,4 @@ export interface ZodiacAccount extends IAccount {
     roleKey: TEth.Hex
 }
 
-export type TAccount = string | IAccount | EoAccount | SafeAccount | Erc4337Account | ZodiacAccount;
+export type TAccount = string | IAccount | EoAccount | SafeAccount | Erc4337Account | ZodiacAccount | IntentAccount;

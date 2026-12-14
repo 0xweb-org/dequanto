@@ -4,6 +4,7 @@ import { SafeAgent } from './SafeAgent';
 import { Erc4337Agent } from './Erc4337Agent';
 import { TimelockAgent } from './TimelockAgent';
 import { ZodiacAgent } from './ZodiacAgent';
+import { IntentsAgent } from './IntentsAgent';
 
 
 export interface ITxWriterAgent {
@@ -21,6 +22,7 @@ export namespace TxWriterAccountAgents {
         new ZodiacAgent(),
         new Erc4337Agent(),
         new TimelockAgent(),
+        new IntentsAgent(),
     ];
 
     export function register (agent: ITxWriterAccountAgent) {
