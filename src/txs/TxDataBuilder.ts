@@ -16,10 +16,18 @@ import { TxNonceManager } from './TxNonceManager';
 import { $traces } from 'dequanto/utils/$traces';
 import { $abiProvider } from 'dequanto/utils/$abiProvider';
 import { $require } from 'dequanto/utils/$require';
+import { $abi } from 'dequanto/abi/$abi';
 
 export class TxDataBuilder {
 
     public abi: TAbiItem[] = null;
+
+    /** Resolves the calldata's method from this builder's ABI, then the contract registry. */
+    getABI(): TAbiItem | null {
+        const data = this.data.data ?? this.data.input;
+        return $abi.findAbiByData(data, this.abi ?? [])
+            ?? $abi.findAbiByData(data, $contract.store.getFlattened());
+    }
 
     constructor(
         public client: Web3Client,

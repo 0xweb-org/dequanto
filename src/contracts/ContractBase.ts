@@ -105,7 +105,7 @@ export abstract class ContractBase {
                 ...(builderConfig ?? {})
             },
             writerConfig: {
-                ...(this.builderConfig ?? {}),
+                ...(this.writerConfig ?? {}),
                 ...(writerConfig ?? {}),
             },
         });

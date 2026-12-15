@@ -152,12 +152,13 @@ export class Erc4337TxWriter {
         tx: TEth.TxLike,
         owner: EoAccount,
         submitter?: EoAccount,
+        parentWriter?: TxWriter,
     }) {
         let { submitter, owner } = params
         let service = this.service;
 
         let { op, opHash } = await this.prepareUserOp(params)
-        let writer = await service.submitUserOpViaEntryPoint(submitter ?? owner, op);
+        let writer = await service.submitUserOpViaEntryPoint(submitter ?? owner, op, params.parentWriter);
         return { op, opHash, writer };
     }
 

@@ -9,8 +9,10 @@ import { $abi } from 'dequanto/abi/$abi';
 import { $abiUtils } from 'dequanto/utils/$abiUtils';
 import { $hex } from 'dequanto/utils/$hex';
 import { $require } from 'dequanto/utils/$require';
+import { $abiParser } from 'dequanto/utils/$abiParser';
 
 type TCall = Pick<TEth.TxLike, 'to' | 'data' | 'value'>;
+const executeAbi = $abiParser.parseMethod('execTransactionWithRole(address to,uint256 value,bytes data,uint8 operation,bytes32 roleKey,bool shouldRevert)');
 
 /** Roles v2 execution. Inner values are paid by the avatar, not the operator. */
 export class ZodiacTx {
@@ -32,7 +34,7 @@ export class ZodiacTx {
         return {
             to: this.account.address,
             value: 0n,
-            data: $abi.encodeCall('execTransactionWithRole(address to,uint256 value,bytes data,uint8 operation,bytes32 roleKey,bool shouldRevert)', [
+            data: $abi.encodeCall(executeAbi, [
                 call.to,
                 call.value ?? 0n,
                 call.data ?? '0x',
@@ -82,6 +84,7 @@ export class ZodiacTx {
         $require.notNull(this.account.operator, 'Zodiac operator is required');
         let sender = await TxWriter.prepareAccount(this.account.operator);
         let builder = new TxDataBuilder(this.client, sender, data, this.options?.builder);
+        builder.abi = [executeAbi];
         let config = this.options?.builder;
         await builder.setGas({
             price: config?.gasPrice,

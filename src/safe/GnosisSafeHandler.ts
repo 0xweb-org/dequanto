@@ -72,7 +72,7 @@ export class GnosisSafeHandler {
         });
     }
 
-    async submitTransaction(safeTxHash: string, options?: { threshold?: number }) {
+    async submitTransaction(safeTxHash: string, options?: { threshold?: number, parentWriter?: TxWriter }) {
         let tx = await this.transport.getTx(safeTxHash);
 
         let writer = di.resolve(ContractWriter, this.safeAddress, this.client);
@@ -113,7 +113,11 @@ export class GnosisSafeHandler {
         let txWriter = await writer.writeAsync(
             this.owners[0],
             SafeAbi.execTransaction,
-            args
+            args,
+            {
+                abi: [SafeAbi.execTransaction],
+                writerConfig: { parentWriter: options?.parentWriter },
+            }
         );
 
         return txWriter;
@@ -143,7 +147,7 @@ export class GnosisSafeHandler {
             intervalMs: 3000
         });
 
-        let tx = await this.submitTransaction(safeTxHash, { threshold });
+        let tx = await this.submitTransaction(safeTxHash, { threshold, parentWriter: writer });
         return tx;
     }
 

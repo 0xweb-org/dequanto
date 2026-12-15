@@ -12,7 +12,10 @@ export class ZodiacAgent implements ITxWriterAccountAgent {
     async process (sender: EoAccount, account: ZodiacAccount, outerWriter: TxWriter) {
         let zodiac = new ZodiacTx({ ...account, operator: sender }, outerWriter.client, {
             builder: outerWriter.builder.config,
-            writer: outerWriter.options,
+            writer: {
+                ...outerWriter.options,
+                parentWriter: outerWriter,
+            },
         });
         return zodiac.execute(outerWriter.builder.getTxData());
     }

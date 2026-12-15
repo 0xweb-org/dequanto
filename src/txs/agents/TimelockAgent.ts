@@ -24,7 +24,9 @@ export class TimelockAgent implements ITxWriterAccountAgent {
 
         let { client, options } = outerWriter;
         let TimelockController = TimelockControllerFactory();
-        let timelock = new TimelockController(timelockAccount.address, client);
+        let timelock = new TimelockController(timelockAccount.address, client).$config(null, {
+            parentWriter: outerWriter,
+        });
         let service = new TimelockService(timelock, {
             simulate: false,
         });

@@ -10,6 +10,10 @@ import { File, Directory } from 'atma-io';
 import { $promise } from 'dequanto/utils/$promise';
 import { $crypto } from 'dequanto/utils/$crypto';
 import { $logger } from 'dequanto/utils/$logger';
+import { $abiParser } from 'dequanto/utils/$abiParser';
+import { TimelockAgent } from 'dequanto/txs/agents/TimelockAgent';
+import { TimelockService } from 'dequanto/services/TimelockService/TimelockService';
+import { $contract } from 'dequanto/utils/$contract';
 
 const account: IntentAccount = {
     type: 'intent', address: '0x1111111111111111111111111111111111111111',
@@ -51,6 +55,7 @@ UTest.create({
         const entries = await File.readAsync(paths.intents, { cached: false });
         eq_(entries.length, 2);
         eq_(entries[0].tx.value, '0x5');
+        deepEq_(entries[0].abis, []);
         // A handler removes one request; a later save must not restore it.
         await File.writeAsync(paths.intents, [entries[1]]);
         eq_((await agent.getIntents()).length, 1);
@@ -58,6 +63,85 @@ UTest.create({
         eq_((await File.readAsync(paths.intents, { cached: false })).length, 2);
         await agent.remove(second.key);
         eq_((await File.readAsync(paths.intents, { cached: false})).length, 1);
+    },
+    async 'persists the builder ABI with the intent'() {
+        const outerWriter = outer();
+        const abi = $abiParser.parseMethod('function setValue(uint256 value) view returns (uint256 result)');
+        outerWriter.builder.abi = [abi, $abiParser.parseMethod('function unrelated()')];
+        outerWriter.builder.setInputDataWithABI(abi, 42n);
+        const writer = await agent.process(account as any, account, outerWriter);
+        const saved = (await File.readAsync(paths.intents, { cached: false })).at(-1);
+        deepEq_(saved.abis, ['function setValue(uint256 value) view returns (uint256 result)']);
+        await File.writeAsync(paths.receipts, [{ key: saved.key, receipt }]);
+        await writer.onCompleted;
+    },
+    async 'preserves nested payload ABIs when a timelock wraps the call'() {
+        const outerWriter = outer();
+        const payloadAbi = $abiParser.parseMethod('function setValue(uint256 value)');
+        const wrapperAbi = $abiParser.parseMethod('function relay(bytes data)');
+        outerWriter.builder.abi = [wrapperAbi];
+        const payload = outer();
+        payload.builder.abi = [payloadAbi];
+        payload.builder.setInputDataWithABI(payloadAbi, 42n);
+        outerWriter.parentWriter = payload;
+        outerWriter.builder.setInputDataWithABI(wrapperAbi, payload.builder.data.data);
+        outerWriter.client.getTransactionReceipt = async () => receipt;
+        outerWriter.client.getBlock = async () => ({ timestamp: 1 }) as any;
+        outerWriter.client.getBlockNumber = async () => receipt.blockNumber;
+        const processData = TimelockService.prototype.processData;
+        TimelockService.prototype.processData = async function (sender, builder) {
+            // Build real schedule calldata, but complete through the file transport without RPC.
+            const timelock = this['timelock'];
+            const zero = `0x${'00'.repeat(32)}` as TEth.Hex;
+            const schedule = await timelock.$config({ send: 'manual' }).schedule(
+                sender, builder.data.to, 0n, builder.data.data, zero, zero, 0n,
+            );
+            const writer = await agent.process(account as any, account, schedule);
+            const saved = (await File.readAsync(paths.intents, { cached: false })).at(-1);
+            eq_(schedule.parentWriter, outerWriter);
+            deepEq_(saved.abis, [
+                'function schedule(address target, uint256 value, bytes data, bytes32 predecessor, bytes32 salt, uint256 delay)',
+                'function relay(bytes data)',
+                'function setValue(uint256 value)',
+            ]);
+            eq_(JSON.stringify(schedule.toJSON()).includes('parentWriter'), false);
+            await File.writeAsync(paths.receipts, [{ key: saved.key, receipt }]);
+            await writer.onCompleted;
+            return { status: 'completed', tx: receipt.transactionHash } as any;
+        };
+        try {
+            const writer = await new TimelockAgent().process(account as any, {
+                type: 'timelock', address: tx.to, operator: account,
+            } as any, outerWriter);
+            await writer.onCompleted;
+            deepEq_(outerWriter.builder.abi, [wrapperAbi]);
+        } finally {
+            TimelockService.prototype.processData = processData;
+        }
+    },
+    'resolves matching ABIs locally then from the registry'() {
+        const builder = outer().builder;
+        const abi = $abiParser.parseMethod('function intentRegistryFallback(uint256 value)');
+        const getFlattened = $contract.store.getFlattened;
+        $contract.store.getFlattened = () => [abi];
+        try {
+            builder.setInputDataWithABI(abi, 1n);
+            eq_(builder.getABI(), abi);
+            builder.abi = [$abiParser.parseMethod('function unrelated()')];
+            eq_(builder.getABI(), abi);
+            const local = { ...abi, inputs: [{ name: 'localValue', type: 'uint256' }] };
+            builder.abi.push(local);
+            eq_(builder.getABI(), local);
+            builder.data.input = builder.data.data;
+            delete builder.data.data;
+            eq_(builder.getABI(), local);
+            builder.data.input = '0x';
+            eq_(builder.getABI(), null);
+            builder.data.input = '0x12345678';
+            eq_(builder.getABI(), null);
+        } finally {
+            $contract.store.getFlattened = getFlattened;
+        }
     },
     async 'file helper awaits filters and propagates handler errors'() {
         const path = `${dir}filter.json`;

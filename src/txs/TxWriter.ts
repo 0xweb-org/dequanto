@@ -68,6 +68,8 @@ export interface ITxWriterTransaction {
     knownLogs?: ITxLogItem[]
 }
 export interface ITxWriterOptions {
+    /** Original call wrapped by this writer. Kept in memory, excluded from serialization. */
+    parentWriter?: TxWriter
     timeout?: number | boolean
     retries?: number
     retryDelay?: number
@@ -142,6 +144,7 @@ export class TxWriter extends class_EventEmitter<ITxWriterEvents> implements ITx
 
     txs: ITxWriterTransaction[] = []
     options: ITxWriterOptions;
+    parentWriter?: TxWriter;
 
 
     private logger: TxLogger;
@@ -167,7 +170,9 @@ export class TxWriter extends class_EventEmitter<ITxWriterEvents> implements ITx
 
             // was not sent
             if (options) {
-                this.options = obj_extend(this.options, options);
+                const { parentWriter, ...writerOptions } = options;
+                this.parentWriter = parentWriter ?? this.parentWriter;
+                this.options = obj_extend(this.options, writerOptions);
             }
             this.sendTxInner();
         }
@@ -671,6 +676,7 @@ export class TxWriter extends class_EventEmitter<ITxWriterEvents> implements ITx
         options?: ITxWriterOptions
     ): TxWriter {
         let writer = new TxWriter(client, builder, account);
+        writer.parentWriter = options?.parentWriter;
         writer.write(options);
         return writer;
     }
@@ -681,7 +687,9 @@ export class TxWriter extends class_EventEmitter<ITxWriterEvents> implements ITx
         account: TAccount,
         options?: ITxWriterOptions
     ): TxWriter {
-        return new TxWriter(client, builder, account);
+        const writer = new TxWriter(client, builder, account);
+        writer.parentWriter = options?.parentWriter;
+        return writer;
     }
 
     static async writeTxData (

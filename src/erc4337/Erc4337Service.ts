@@ -17,6 +17,7 @@ import { ContractClassFactory, IContractWrapped } from 'dequanto/contracts/Contr
 import { Erc4337Abi } from './models/Erc4337Abi';
 import { TEth } from 'dequanto/models/TEth';
 import { $sig } from 'dequanto/utils/$sig';
+import { TxWriter } from 'dequanto/txs/TxWriter';
 
 
 export class Erc4337Service {
@@ -205,10 +206,11 @@ export class Erc4337Service {
         };
     }
 
-    async submitUserOpViaEntryPoint(sender: EoAccount, op: UserOperation | UserOperation[]) {
+    async submitUserOpViaEntryPoint(sender: EoAccount, op: UserOperation | UserOperation[], parentWriter?: TxWriter) {
         $require.Address(sender?.address);
 
-        let txWriter = await this.entryPointContract.handleOps(sender, Array.isArray(op) ? op : [op], sender.address);
+        let txWriter = await this.entryPointContract.$config(null, { parentWriter })
+            .handleOps(sender, Array.isArray(op) ? op : [op], sender.address);
         return txWriter;
     }
 }

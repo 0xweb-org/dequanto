@@ -11,19 +11,23 @@ import { $date } from 'dequanto/utils/$date';
 import { $file } from 'dequanto/utils/$file';
 import { $promise } from 'dequanto/utils/$promise';
 import { $logger } from 'dequanto/utils/$logger';
+import { TAbiItem } from 'dequanto/types/TAbi';
+import { FunctionFragment } from 'dequanto/abi/fragments';
 
 
 
 export type TIntent = {
     key: string
     tx: TEth.TxLike
+    /** Human-readable function declarations for the submitted call and its nested payloads. */
+    abis?: string[]
     transactionHash?: TEth.Hex
     receipt?: TEth.TxReceipt
 }
 
 /**
  * Queues unsigned transactions from `intent` accounts for an external handler.
- * The handler signs and submits each `{ key, tx }` entry, then writes
+ * The handler signs and submits each `{ key, tx, abis }` entry, then writes
  * `{ key, transactionHash }` or `{ key, receipt }` with the same key to the receipts array.
  * When only a hash is available, polls RPC until the transaction receipt is mined.
  * Defaults to `.dequanto/tx-intents.json` and `.dequanto/tx-receipts.json`
@@ -98,10 +102,11 @@ export class IntentsAgent implements ITxWriterAccountAgent {
         return this.storeIntents.getAll();
     }
 
-    async save(tx: TEth.TxLike) {
+    async save(tx: TEth.TxLike, abis: TAbiItem[] = []) {
         let id = await $crypto.randomUUID();
         let intent = {
             tx,
+            abis: abis.map(abi => FunctionFragment.from(abi).format('full')),
             key: id
         };
         await this.storeIntents.upsert(intent);
@@ -147,7 +152,14 @@ export class IntentsAgent implements ITxWriterAccountAgent {
             sender, account, outerWriter
         );
 
-        let saved = await this.save(tx);
+        const abis: TAbiItem[] = [];
+        for (let current = outerWriter; current != null; current = current.parentWriter) {
+            const abi = current.builder.getABI();
+            if (abi != null) {
+                abis.push(abi);
+            }
+        }
+        let saved = await this.save(tx, abis);
         // The watcher reads the current contents too, so a fast handler is not missed.
         setTimeout(async () => {
             const { error } = await $promise.caught(async () => {

@@ -25,6 +25,7 @@ export class Erc4337Agent implements ITxWriterAccountAgent {
             tx,
             owner: sender,
             submitter: sender,
+            parentWriter: outerWriter,
         });
 
         return opWriter;
