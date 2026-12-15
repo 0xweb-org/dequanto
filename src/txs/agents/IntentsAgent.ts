@@ -117,8 +117,14 @@ export class IntentsAgent implements ITxWriterAccountAgent {
         await this.storeIntents.delete();
     }
 
+    /**
+     * Persists the submitted transaction's receipt or hash before removing its intent
+     * from the submission queue. A hash alone does not mean the transaction is mined;
+     * `process` continues polling for its receipt. Only supply a hash after submission.
+     */
     async finalizeIntent(intent: TIntent) {
-        $require.notNull(intent.receipt, `Tx receipt is expected`);
+        $require.notNull(intent.receipt ?? intent.transactionHash, `Tx receipt or transactionHash is expected`);
+        $require.notEmpty(intent.key, 'IntentKeyUndefined');
         await this.storeReceipts.upsert(intent);
         await this.storeIntents.remove(intent.key);
     }

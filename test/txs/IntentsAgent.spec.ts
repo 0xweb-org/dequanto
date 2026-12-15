@@ -179,8 +179,12 @@ UTest.create({
         writer.on('transactionHash', () => { hashEvents++; });
         await File.writeAsync(paths.receipts, [
             { key: 'unrelated', transactionHash: '0xdead' },
-            { key: intent.key, transactionHash: receipt.transactionHash },
         ]);
+        await agent.finalizeIntent({ ...intent, receipt: null, transactionHash: receipt.transactionHash });
+        eq_((await agent.getIntents()).some(x => x.key === intent.key), false);
+        const receipts = await File.readAsync(paths.receipts, { cached: false });
+        eq_(receipts.length, 2);
+        eq_(receipts[1].transactionHash, receipt.transactionHash);
         eq_(await writer.onSent, receipt.transactionHash);
         await $promise.waitForTrue(() => calls >= 2, { intervalMs: 20, timeoutMs: 2_000 });
         eq_(completed, false);
@@ -223,11 +227,14 @@ UTest.create({
         await File.renameAsync(replacement, 'receipts.json');
         eq_((await first.onCompleted).transactionHash, receipt.transactionHash);
     },
-    async 'finalizes only with a receipt and retains other receipt entries'() {
+    async 'rejects missing submission results and retains other receipt entries'() {
+        agent.storeReceipts.cleanCache();
         const intent = await agent.save(tx);
         let { error } = await $promise.caught(agent.finalizeIntent(intent));
         notEq_(error, null);
-        eq_(/receipt is expected/.test(error?.message ?? ''), true);
+        eq_(/receipt or transactionHash is expected/.test(error?.message ?? ''), true);
+        const nullResult = await $promise.caught(agent.finalizeIntent({ ...intent, receipt: null, transactionHash: null }));
+        notEq_(nullResult.error, null);
         eq_((await agent.getIntents()).some(x => x.key === intent.key), true);
         await File.writeAsync(paths.receipts, [{ key: 'external', receipt }]);
         await agent.finalizeIntent({ ...intent, receipt });
