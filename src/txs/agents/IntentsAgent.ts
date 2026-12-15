@@ -30,15 +30,13 @@ export type TIntent = {
  * under the application-data directory; no private key is required.
  */
 export class IntentsAgent implements ITxWriterAccountAgent {
-    private pathIntents: string;
-    private pathReceipts: string;
     private events = new class_EventEmitter<{
         intentCreated: (intent: TIntent) => void
     }>();
 
     // Read fresh snapshots: an external handler can update either file.
-    private storeIntents: JsonArrayStore<TIntent>;
-    private storeReceipts: JsonArrayStore<TIntent>;
+    public storeIntents: JsonArrayStore<TIntent>;
+    public storeReceipts: JsonArrayStore<TIntent>;
 
     private createStore(path: string) {
         return new JsonArrayStore<TIntent>({
@@ -51,17 +49,31 @@ export class IntentsAgent implements ITxWriterAccountAgent {
         });
     }
 
-    constructor(private options?: {
+    constructor(options?: {
         paths?: {
             intents?: string
             receipts?: string
         }
     }) {
-        this.pathIntents = options?.paths?.intents ?? env.appdataDir.combine('.dequanto/tx-intents.json').toString();
-        this.pathReceipts = options?.paths?.receipts ?? env.appdataDir.combine('.dequanto/tx-receipts.json').toString();
+        this.setPaths({
+            intents: options?.paths?.intents ?? env.appdataDir.combine('.dequanto/tx-intents.json').toString(),
+            receipts:  options?.paths?.receipts ?? env.appdataDir.combine('.dequanto/tx-receipts.json').toString(),
+        });
+    }
 
-        this.storeIntents = this.createStore(this.pathIntents);
-        this.storeReceipts = this.createStore(this.pathReceipts);
+    /**
+     * Sets the intent and receipt file paths.
+     * Call before submitting transactions. Existing files are not migrated,
+     * and pending transactions continue watching their original receipt path.
+     */
+    public setPaths (paths: {
+        intents: string
+        receipts: string
+    }) {
+        $require.notEmpty(paths.intents, `IntentsPath`);
+        $require.notEmpty(paths.receipts, `ReceiptsPath`);
+        this.storeIntents = this.createStore(paths.intents);
+        this.storeReceipts = this.createStore(paths.receipts);
     }
 
 
