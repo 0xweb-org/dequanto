@@ -290,6 +290,9 @@ export namespace $contract {
         let knownContracts = [] as IContractMeta[];
         let knownContractsAddresses = {} as Record<string, IContractMeta>
 
+        // functionSelectorHash or eventTopicHash: AbiItem
+        let knownAbiItems = {} as Record<string, TEth.Abi.Item | string>
+
         export function getFlattened() {
             return alot(knownContracts).mapMany(x => x.abi).toArray();
         }
@@ -305,7 +308,22 @@ export namespace $contract {
                 }
                 knownContractsAddresses[address] = contract;
             }
-            knownContracts.push(contract)
+            knownContracts.push(contract);
+
+            contract.abi?.forEach(item => {
+                knownAbiItems[$abiUtils.getSignature(item)] = item;
+            });
+        }
+        export function registerABIs(mix: Record<string, string | TEth.Abi.Item> | TEth.Abi.Item[]) {
+            if (Array.isArray(mix)) {
+                mix.forEach(item => {
+                    knownAbiItems[$abiUtils.getSignature(item)] = item;
+                });
+                return;
+            }
+            for (let sig in mix) {
+                knownAbiItems[sig] = mix[sig];
+            }
         }
         export function has (address: TEth.Address) {
             return address.toLowerCase() in knownContractsAddresses;
@@ -315,15 +333,18 @@ export namespace $contract {
             return knownContracts.find(x => x.address === address);
         }
 
-        export function getAbiItem(selector: TEth.Hex) {
-            return getFlattened().find(item => {
-                return $abiUtils.getMethodSignature(item) === selector;
-            });
+        export function getAbiItem(selector: TEth.Hex): TEth.Abi.Item {
+            const item = knownAbiItems[selector];
+            if (typeof item === 'string') {
+                return $abiUtils.parseAbi(item);
+            }
+            return item;
         }
 
         export function clear () {
             knownContracts = [];
             knownContractsAddresses = {};
+            knownAbiItems = {};
         }
     }
 

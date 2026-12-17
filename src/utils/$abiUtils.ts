@@ -119,6 +119,15 @@ export namespace $abiUtils {
         let hash = $contract.keccak256(signature);
         return hash.substring(0, 10);
     }
+
+    export function getSignature (item: TAbiItem) {
+        if (item.type === 'event') {
+            return getTopicSignature(item);
+        }
+        return getMethodSignature(item);
+    }
+
+
     export function serializeMethodCallData(abi: string | TAbiItem, params?: any[]) {
         if (typeof abi === 'string') {
             abi = $abiParser.parseMethod(abi);
