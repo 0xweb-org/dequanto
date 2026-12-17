@@ -7,7 +7,7 @@ import { $types } from 'dequanto/solidity/utils/$types';
 import { $abiType } from './$abiType';
 import { $contract } from './$contract';
 import { $abiParser } from './$abiParser';
-import { ParamType } from 'dequanto/abi/fragments';
+import { Fragment, ParamType } from 'dequanto/abi/fragments';
 import { $abiCoder } from 'dequanto/abi/$abiCoder';
 import { TEth } from 'dequanto/models/TEth';
 import alot from 'alot';
@@ -163,6 +163,20 @@ export namespace $abiUtils {
             params,
             value: tx.value,
         };
+    }
+
+    /**
+     * Parses a human-readable ABI declaration, including its type keyword, into JSON ABI.
+     * Uses fragment JSON defaults: functions include constant/payable, and non-indexed
+     * event inputs may omit indexed. Source-only metadata such as internalType is not retained.
+     */
+    export function parseAbi (str: string): TAbiItem {
+        return JSON.parse(Fragment.from(str).format('json'));
+    }
+
+    /** Serializes a JSON ABI item as a full human-readable declaration, including parameter names. */
+    export function serializeAbi (abi: TAbiItem): string {
+        return Fragment.from(abi).format('full');
     }
 
     export function getTopicSignature(abi: TAbiItem) {

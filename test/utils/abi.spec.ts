@@ -1,6 +1,7 @@
 import { UTest } from 'atma-utest';
 import { $abi } from 'dequanto/abi/$abi';
 import { $abiCoder } from 'dequanto/abi/$abiCoder';
+import { $abiUtils } from 'dequanto/utils/$abiUtils';
 import { HardhatProvider } from 'dequanto/hardhat/HardhatProvider';
 import { TAbiInput } from 'dequanto/types/TAbi';
 import { $contract } from 'dequanto/utils/$contract';
@@ -9,6 +10,49 @@ import { File } from 'atma-io'
 import { TEth } from 'dequanto/models/TEth';
 
 UTest.create({
+    'serialize function ABI'() {
+        const abi: TEth.Abi.Item = {
+            type: 'function',
+            name: 'some',
+            stateMutability: 'view',
+            constant: true,
+            payable: false,
+            inputs: [{ name: 'amount', type: 'address' }],
+            outputs: [{ name: '', type: 'uint256' }]
+        };
+
+        const serialized = $abiUtils.serializeAbi(abi);
+        eq_(serialized, 'function some(address amount) view returns (uint256)');
+        deepEq_($abiUtils.parseAbi(serialized), abi);
+    },
+    'serialize event ABI'() {
+        const abi: TEth.Abi.Item = {
+            type: 'event',
+            name: 'Transfer',
+            anonymous: false,
+            inputs: [{ name: 'amount', type: 'address', indexed: false }]
+        };
+
+        const serialized = $abiUtils.serializeAbi(abi);
+        eq_(serialized, 'event Transfer(address amount)');
+        const parsed = $abiUtils.parseAbi(serialized);
+        // The fragment formatter omits indexed when it is false.
+        parsed.inputs.forEach(input => {
+            input.indexed ??= false;
+        });
+        deepEq_(parsed, abi);
+    },
+    'serialize error ABI'() {
+        const abi: TEth.Abi.Item = {
+            type: 'error',
+            name: 'Invalid',
+            inputs: [{ name: 'amount', type: 'address' }]
+        };
+
+        const serialized = $abiUtils.serializeAbi(abi);
+        eq_(serialized, 'error Invalid(address amount)');
+        deepEq_($abiUtils.parseAbi(serialized), abi);
+    },
     'encode call data'() {
         let to = '0x0000000000000000000000000000000000000002';
         let expected = '0xa9059cbb00000000000000000000000000000000000000000000000000000000000000020000000000000000000000000000000000000000000000000000000000000005';

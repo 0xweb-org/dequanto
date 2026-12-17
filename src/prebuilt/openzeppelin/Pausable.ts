@@ -1,5 +1,5 @@
 /**
- *  AUTO-Generated Class: 2026-12-17 16:17
+ *  AUTO-Generated Class: 2026-12-17 16:38
  *  Implementation: https://etherscan.io/address/undefined#code
  */
 import di from 'a-di';

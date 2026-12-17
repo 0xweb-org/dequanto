@@ -8,6 +8,7 @@ import { HopAddresses } from 'dequanto/bridges/hop/HopAddresses';
 import { IBlockchainExplorer } from 'dequanto/explorer/IBlockchainExplorer';
 import { BlockchainExplorerFactory } from 'dequanto/explorer/BlockchainExplorerFactory';
 import { $platform } from 'dequanto/utils/$platform';
+import { $abiUtils } from 'dequanto/utils/$abiUtils';
 
 UAction.create({
 
@@ -57,6 +58,25 @@ UAction.create({
                 await File.writeAsync(`./src/prebuilt/openzeppelin/${name}.json`, content.abi);
             })
             .toArrayAsync();
+
+        const abis = await alot(files)
+            .mapManyAsync(async file => {
+                let json = await file.readAsync<{ abi: TAbiItem[] }>();
+                if (json.abi == null) {
+                    return [];
+                }
+                return json.abi.map(item => {
+                    let sig = item.type === 'event'
+                        ? $abiUtils.getTopicSignature(item)
+                        : $abiUtils.getMethodSignature(item);
+
+                    return { sig, item };
+                });
+            })
+            .toArrayAsync();
+
+        const dict = alot(abis).toDictionary(x => x.sig, x => $abiUtils.serializeAbi(x.item));
+        await File.writeAsync(`./data/abis.json`, dict);
     },
     async 'openzeppelin compiled' () {
         let generator = new Generator({
