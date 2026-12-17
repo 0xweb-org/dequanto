@@ -14,3 +14,7 @@ Before adding a helper, check `src/utils` for an existing equivalent. This appli
 - Directory operation - read files, ensure or remove: use `Directory` from `atma-io`.
 
 Do not introduce local equivalents when these utilities fit. Keep detailed API behavior in source JSDoc. Bypass JSON hooks only when raw text is required, such as a test that intentionally writes incomplete JSON.
+
+
+Always use braces for control-flow statements, including single-statement
+bodies. Put the body on a new line; never write single-line if statements.

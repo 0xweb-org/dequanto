@@ -138,9 +138,9 @@ export namespace $bigint {
         return toWei(amount, GWEI_DECIMALS);
     }
 
-    export function toEther (amount: string | number | bigint, decimals: number | string = ETHER_DECIMALS, roundMix: number | bigint = 100000n, checked = true): number {
-        let round = typeof roundMix === 'number'
-            ? 10n**BigInt(roundMix)
+    export function toEther (amount: string | number | bigint, decimals: number | string = ETHER_DECIMALS, roundMix?: number | bigint, checked = true): number {
+        let round = typeof roundMix === 'number' || roundMix == null
+            ? 10n**BigInt(roundMix ?? decimals)
             : roundMix;
 
         let $decimals = BigInt(decimals);
