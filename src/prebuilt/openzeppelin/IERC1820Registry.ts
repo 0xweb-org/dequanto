@@ -1,5 +1,5 @@
 /**
- *  AUTO-Generated Class: 2024-05-17 00:25
+ *  AUTO-Generated Class: 2026-12-17 16:17
  *  Implementation: https://etherscan.io/address/undefined#code
  */
 import di from 'a-di';
@@ -23,20 +23,20 @@ import type { TEth } from 'dequanto/models/TEth';
 import type { TOverrideReturns } from 'dequanto/utils/types';
 
 
-import { Etherscan } from 'dequanto/explorer/Etherscan'
-import { EthWeb3Client } from 'dequanto/clients/EthWeb3Client'
+import { Evmscan } from 'dequanto/explorer/Evmscan';
+import { EvmWeb3Client } from 'dequanto/clients/EvmWeb3Client';
 
 
 
 export class IERC1820Registry extends ContractBase {
     constructor(
         public address: TEth.Address = null,
-        public client: Web3Client = di.resolve(EthWeb3Client, ),
-        public explorer: IBlockchainExplorer = di.resolve(Etherscan, ),
+        public client: Web3Client = di.resolve(EvmWeb3Client, { platform: 'eth' }),
+        public explorer: IBlockchainExplorer = di.resolve(Evmscan, { platform: 'eth' }),
     ) {
         super(address, client, explorer)
 
-
+        
     }
 
     Types: TIERC1820RegistryTypes;
@@ -164,7 +164,7 @@ export class IERC1820Registry extends ContractBase {
 
     abi: TAbiItem[] = [{"anonymous":false,"inputs":[{"indexed":true,"internalType":"address","name":"account","type":"address"},{"indexed":true,"internalType":"bytes32","name":"interfaceHash","type":"bytes32"},{"indexed":true,"internalType":"address","name":"implementer","type":"address"}],"name":"InterfaceImplementerSet","type":"event"},{"anonymous":false,"inputs":[{"indexed":true,"internalType":"address","name":"account","type":"address"},{"indexed":true,"internalType":"address","name":"newManager","type":"address"}],"name":"ManagerChanged","type":"event"},{"inputs":[{"internalType":"address","name":"account","type":"address"},{"internalType":"bytes32","name":"_interfaceHash","type":"bytes32"}],"name":"getInterfaceImplementer","outputs":[{"internalType":"address","name":"","type":"address"}],"stateMutability":"view","type":"function"},{"inputs":[{"internalType":"address","name":"account","type":"address"}],"name":"getManager","outputs":[{"internalType":"address","name":"","type":"address"}],"stateMutability":"view","type":"function"},{"inputs":[{"internalType":"address","name":"account","type":"address"},{"internalType":"bytes4","name":"interfaceId","type":"bytes4"}],"name":"implementsERC165Interface","outputs":[{"internalType":"bool","name":"","type":"bool"}],"stateMutability":"view","type":"function"},{"inputs":[{"internalType":"address","name":"account","type":"address"},{"internalType":"bytes4","name":"interfaceId","type":"bytes4"}],"name":"implementsERC165InterfaceNoCache","outputs":[{"internalType":"bool","name":"","type":"bool"}],"stateMutability":"view","type":"function"},{"inputs":[{"internalType":"string","name":"interfaceName","type":"string"}],"name":"interfaceHash","outputs":[{"internalType":"bytes32","name":"","type":"bytes32"}],"stateMutability":"pure","type":"function"},{"inputs":[{"internalType":"address","name":"account","type":"address"},{"internalType":"bytes32","name":"_interfaceHash","type":"bytes32"},{"internalType":"address","name":"implementer","type":"address"}],"name":"setInterfaceImplementer","outputs":[],"stateMutability":"nonpayable","type":"function"},{"inputs":[{"internalType":"address","name":"account","type":"address"},{"internalType":"address","name":"newManager","type":"address"}],"name":"setManager","outputs":[],"stateMutability":"nonpayable","type":"function"},{"inputs":[{"internalType":"address","name":"account","type":"address"},{"internalType":"bytes4","name":"interfaceId","type":"bytes4"}],"name":"updateERC165Cache","outputs":[],"stateMutability":"nonpayable","type":"function"}]
 
-
+    
 }
 
 type TSender = TAccount & {

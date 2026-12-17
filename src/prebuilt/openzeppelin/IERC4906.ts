@@ -1,5 +1,5 @@
 /**
- *  AUTO-Generated Class: 2024-05-17 00:25
+ *  AUTO-Generated Class: 2026-12-17 16:17
  *  Implementation: https://etherscan.io/address/undefined#code
  */
 import di from 'a-di';
@@ -23,20 +23,20 @@ import type { TEth } from 'dequanto/models/TEth';
 import type { TOverrideReturns } from 'dequanto/utils/types';
 
 
-import { Etherscan } from 'dequanto/explorer/Etherscan'
-import { EthWeb3Client } from 'dequanto/clients/EthWeb3Client'
+import { Evmscan } from 'dequanto/explorer/Evmscan';
+import { EvmWeb3Client } from 'dequanto/clients/EvmWeb3Client';
 
 
 
 export class IERC4906 extends ContractBase {
     constructor(
         public address: TEth.Address = null,
-        public client: Web3Client = di.resolve(EthWeb3Client, ),
-        public explorer: IBlockchainExplorer = di.resolve(Etherscan, ),
+        public client: Web3Client = di.resolve(EvmWeb3Client, { platform: 'eth' }),
+        public explorer: IBlockchainExplorer = di.resolve(Evmscan, { platform: 'eth' }),
     ) {
         super(address, client, explorer)
 
-
+        
     }
 
     Types: TIERC4906Types;
@@ -70,14 +70,15 @@ export class IERC4906 extends ContractBase {
         return this.$read(this.$getAbiItem('function', 'ownerOf'), tokenId);
     }
 
+        
     // 0x42842e0e
     async safeTransferFrom (sender: TSender, from: TAddress, to: TAddress, tokenId: bigint): Promise<TxWriter>
     // 0xb88d4fde
     async safeTransferFrom (sender: TSender, from: TAddress, to: TAddress, tokenId: bigint, data: TEth.Hex): Promise<TxWriter>
-    async safeTransferFrom (sender: TSender, ...args): Promise<TxWriter> {
-        let abi = this.$getAbiItemOverload([ 'function safeTransferFrom(address, address, uint256)', 'function safeTransferFrom(address, address, uint256, bytes)' ], args);
-        return this.$write(abi, sender, ...args);
-    }
+        async safeTransferFrom (sender: TSender, ...args): Promise<TxWriter> {
+            let abi = this.$getAbiItemOverload('safeTransferFrom', args);
+            return this.$write(abi, sender, ...args);
+        }
 
     // 0xa22cb465
     async setApprovalForAll (sender: TSender, operator: TAddress, approved: boolean): Promise<TxWriter> {
@@ -224,7 +225,7 @@ export class IERC4906 extends ContractBase {
 
     abi: TAbiItem[] = [{"anonymous":false,"inputs":[{"indexed":true,"internalType":"address","name":"owner","type":"address"},{"indexed":true,"internalType":"address","name":"approved","type":"address"},{"indexed":true,"internalType":"uint256","name":"tokenId","type":"uint256"}],"name":"Approval","type":"event"},{"anonymous":false,"inputs":[{"indexed":true,"internalType":"address","name":"owner","type":"address"},{"indexed":true,"internalType":"address","name":"operator","type":"address"},{"indexed":false,"internalType":"bool","name":"approved","type":"bool"}],"name":"ApprovalForAll","type":"event"},{"anonymous":false,"inputs":[{"indexed":false,"internalType":"uint256","name":"_fromTokenId","type":"uint256"},{"indexed":false,"internalType":"uint256","name":"_toTokenId","type":"uint256"}],"name":"BatchMetadataUpdate","type":"event"},{"anonymous":false,"inputs":[{"indexed":false,"internalType":"uint256","name":"_tokenId","type":"uint256"}],"name":"MetadataUpdate","type":"event"},{"anonymous":false,"inputs":[{"indexed":true,"internalType":"address","name":"from","type":"address"},{"indexed":true,"internalType":"address","name":"to","type":"address"},{"indexed":true,"internalType":"uint256","name":"tokenId","type":"uint256"}],"name":"Transfer","type":"event"},{"inputs":[{"internalType":"address","name":"to","type":"address"},{"internalType":"uint256","name":"tokenId","type":"uint256"}],"name":"approve","outputs":[],"stateMutability":"nonpayable","type":"function"},{"inputs":[{"internalType":"address","name":"owner","type":"address"}],"name":"balanceOf","outputs":[{"internalType":"uint256","name":"balance","type":"uint256"}],"stateMutability":"view","type":"function"},{"inputs":[{"internalType":"uint256","name":"tokenId","type":"uint256"}],"name":"getApproved","outputs":[{"internalType":"address","name":"operator","type":"address"}],"stateMutability":"view","type":"function"},{"inputs":[{"internalType":"address","name":"owner","type":"address"},{"internalType":"address","name":"operator","type":"address"}],"name":"isApprovedForAll","outputs":[{"internalType":"bool","name":"","type":"bool"}],"stateMutability":"view","type":"function"},{"inputs":[{"internalType":"uint256","name":"tokenId","type":"uint256"}],"name":"ownerOf","outputs":[{"internalType":"address","name":"owner","type":"address"}],"stateMutability":"view","type":"function"},{"inputs":[{"internalType":"address","name":"from","type":"address"},{"internalType":"address","name":"to","type":"address"},{"internalType":"uint256","name":"tokenId","type":"uint256"}],"name":"safeTransferFrom","outputs":[],"stateMutability":"nonpayable","type":"function"},{"inputs":[{"internalType":"address","name":"from","type":"address"},{"internalType":"address","name":"to","type":"address"},{"internalType":"uint256","name":"tokenId","type":"uint256"},{"internalType":"bytes","name":"data","type":"bytes"}],"name":"safeTransferFrom","outputs":[],"stateMutability":"nonpayable","type":"function"},{"inputs":[{"internalType":"address","name":"operator","type":"address"},{"internalType":"bool","name":"approved","type":"bool"}],"name":"setApprovalForAll","outputs":[],"stateMutability":"nonpayable","type":"function"},{"inputs":[{"internalType":"bytes4","name":"interfaceId","type":"bytes4"}],"name":"supportsInterface","outputs":[{"internalType":"bool","name":"","type":"bool"}],"stateMutability":"view","type":"function"},{"inputs":[{"internalType":"address","name":"from","type":"address"},{"internalType":"address","name":"to","type":"address"},{"internalType":"uint256","name":"tokenId","type":"uint256"}],"name":"transferFrom","outputs":[],"stateMutability":"nonpayable","type":"function"}]
 
-
+    
 }
 
 type TSender = TAccount & {

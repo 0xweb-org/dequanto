@@ -1,15 +1,13 @@
-import { UAction } from 'atma-utest';
-import { Generator } from '@dequanto/gen/Generator';
-import { Directory, File } from 'atma-io';
 import alot from 'alot';
-import { TAddress } from '@dequanto/models/TAddress';
-import { TAbiItem } from '@dequanto/types/TAbi';
-import { TPlatform } from '@dequanto/models/TPlatform';
-import { HopAddresses } from '@dequanto/bridges/hop/HopAddresses';
-import { IBlockchainExplorer } from '@dequanto/explorer/IBlockchainExplorer';
-import { BlockchainExplorerFactory } from '@dequanto/explorer/BlockchainExplorerFactory';
-import { $platform } from '@dequanto/utils/$platform';
-import { HardhatProvider } from '@dequanto/hardhat/HardhatProvider';
+import { UAction } from 'atma-utest';
+import { Generator } from 'dequanto/gen/Generator';
+import { Directory, File } from 'atma-io';
+import { TAbiItem } from 'dequanto/types/TAbi';
+import { TPlatform } from 'dequanto/models/TPlatform';
+import { HopAddresses } from 'dequanto/bridges/hop/HopAddresses';
+import { IBlockchainExplorer } from 'dequanto/explorer/IBlockchainExplorer';
+import { BlockchainExplorerFactory } from 'dequanto/explorer/BlockchainExplorerFactory';
+import { $platform } from 'dequanto/utils/$platform';
 
 UAction.create({
 

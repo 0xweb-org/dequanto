@@ -1,5 +1,5 @@
 /**
- *  AUTO-Generated Class: 2024-05-17 00:25
+ *  AUTO-Generated Class: 2026-12-17 16:17
  *  Implementation: https://etherscan.io/address/undefined#code
  */
 import di from 'a-di';
@@ -23,20 +23,20 @@ import type { TEth } from 'dequanto/models/TEth';
 import type { TOverrideReturns } from 'dequanto/utils/types';
 
 
-import { Etherscan } from 'dequanto/explorer/Etherscan'
-import { EthWeb3Client } from 'dequanto/clients/EthWeb3Client'
+import { Evmscan } from 'dequanto/explorer/Evmscan';
+import { EvmWeb3Client } from 'dequanto/clients/EvmWeb3Client';
 
 
 
 export class IERC777Sender extends ContractBase {
     constructor(
         public address: TEth.Address = null,
-        public client: Web3Client = di.resolve(EthWeb3Client, ),
-        public explorer: IBlockchainExplorer = di.resolve(Etherscan, ),
+        public client: Web3Client = di.resolve(EvmWeb3Client, { platform: 'eth' }),
+        public explorer: IBlockchainExplorer = di.resolve(Evmscan, { platform: 'eth' }),
     ) {
         super(address, client, explorer)
 
-
+        
     }
 
     Types: TIERC777SenderTypes;
@@ -101,7 +101,7 @@ export class IERC777Sender extends ContractBase {
 
     abi: TAbiItem[] = [{"inputs":[{"internalType":"address","name":"operator","type":"address"},{"internalType":"address","name":"from","type":"address"},{"internalType":"address","name":"to","type":"address"},{"internalType":"uint256","name":"amount","type":"uint256"},{"internalType":"bytes","name":"userData","type":"bytes"},{"internalType":"bytes","name":"operatorData","type":"bytes"}],"name":"tokensToSend","outputs":[],"stateMutability":"nonpayable","type":"function"}]
 
-
+    
 }
 
 type TSender = TAccount & {
@@ -116,7 +116,7 @@ type TEventLogOptions<TParams> = {
 
 export type TIERC777SenderTypes = {
     Events: {
-
+        
     },
     Methods: {
         tokensToSend: {

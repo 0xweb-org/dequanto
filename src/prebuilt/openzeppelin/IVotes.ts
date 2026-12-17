@@ -1,5 +1,5 @@
 /**
- *  AUTO-Generated Class: 2024-05-17 00:25
+ *  AUTO-Generated Class: 2026-12-17 16:17
  *  Implementation: https://etherscan.io/address/undefined#code
  */
 import di from 'a-di';
@@ -23,20 +23,20 @@ import type { TEth } from 'dequanto/models/TEth';
 import type { TOverrideReturns } from 'dequanto/utils/types';
 
 
-import { Etherscan } from 'dequanto/explorer/Etherscan'
-import { EthWeb3Client } from 'dequanto/clients/EthWeb3Client'
+import { Evmscan } from 'dequanto/explorer/Evmscan';
+import { EvmWeb3Client } from 'dequanto/clients/EvmWeb3Client';
 
 
 
 export class IVotes extends ContractBase {
     constructor(
         public address: TEth.Address = null,
-        public client: Web3Client = di.resolve(EthWeb3Client, ),
-        public explorer: IBlockchainExplorer = di.resolve(Etherscan, ),
+        public client: Web3Client = di.resolve(EvmWeb3Client, { platform: 'eth' }),
+        public explorer: IBlockchainExplorer = di.resolve(Evmscan, { platform: 'eth' }),
     ) {
         super(address, client, explorer)
 
-
+        
     }
 
     Types: TIVotesTypes;
@@ -154,7 +154,7 @@ export class IVotes extends ContractBase {
 
     abi: TAbiItem[] = [{"anonymous":false,"inputs":[{"indexed":true,"internalType":"address","name":"delegator","type":"address"},{"indexed":true,"internalType":"address","name":"fromDelegate","type":"address"},{"indexed":true,"internalType":"address","name":"toDelegate","type":"address"}],"name":"DelegateChanged","type":"event"},{"anonymous":false,"inputs":[{"indexed":true,"internalType":"address","name":"delegate","type":"address"},{"indexed":false,"internalType":"uint256","name":"previousBalance","type":"uint256"},{"indexed":false,"internalType":"uint256","name":"newBalance","type":"uint256"}],"name":"DelegateVotesChanged","type":"event"},{"inputs":[{"internalType":"address","name":"delegatee","type":"address"}],"name":"delegate","outputs":[],"stateMutability":"nonpayable","type":"function"},{"inputs":[{"internalType":"address","name":"delegatee","type":"address"},{"internalType":"uint256","name":"nonce","type":"uint256"},{"internalType":"uint256","name":"expiry","type":"uint256"},{"internalType":"uint8","name":"v","type":"uint8"},{"internalType":"bytes32","name":"r","type":"bytes32"},{"internalType":"bytes32","name":"s","type":"bytes32"}],"name":"delegateBySig","outputs":[],"stateMutability":"nonpayable","type":"function"},{"inputs":[{"internalType":"address","name":"account","type":"address"}],"name":"delegates","outputs":[{"internalType":"address","name":"","type":"address"}],"stateMutability":"view","type":"function"},{"inputs":[{"internalType":"uint256","name":"timepoint","type":"uint256"}],"name":"getPastTotalSupply","outputs":[{"internalType":"uint256","name":"","type":"uint256"}],"stateMutability":"view","type":"function"},{"inputs":[{"internalType":"address","name":"account","type":"address"},{"internalType":"uint256","name":"timepoint","type":"uint256"}],"name":"getPastVotes","outputs":[{"internalType":"uint256","name":"","type":"uint256"}],"stateMutability":"view","type":"function"},{"inputs":[{"internalType":"address","name":"account","type":"address"}],"name":"getVotes","outputs":[{"internalType":"uint256","name":"","type":"uint256"}],"stateMutability":"view","type":"function"}]
 
-
+    
 }
 
 type TSender = TAccount & {

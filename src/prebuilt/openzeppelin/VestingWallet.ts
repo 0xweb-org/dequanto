@@ -1,5 +1,5 @@
 /**
- *  AUTO-Generated Class: 2024-05-17 00:25
+ *  AUTO-Generated Class: 2026-12-17 16:17
  *  Implementation: https://etherscan.io/address/undefined#code
  */
 import di from 'a-di';
@@ -23,20 +23,20 @@ import type { TEth } from 'dequanto/models/TEth';
 import type { TOverrideReturns } from 'dequanto/utils/types';
 
 
-import { Etherscan } from 'dequanto/explorer/Etherscan'
-import { EthWeb3Client } from 'dequanto/clients/EthWeb3Client'
+import { Evmscan } from 'dequanto/explorer/Evmscan';
+import { EvmWeb3Client } from 'dequanto/clients/EvmWeb3Client';
 
 
 
 export class VestingWallet extends ContractBase {
     constructor(
         public address: TEth.Address = null,
-        public client: Web3Client = di.resolve(EthWeb3Client, ),
-        public explorer: IBlockchainExplorer = di.resolve(Etherscan, ),
+        public client: Web3Client = di.resolve(EvmWeb3Client, { platform: 'eth' }),
+        public explorer: IBlockchainExplorer = di.resolve(Evmscan, { platform: 'eth' }),
     ) {
         super(address, client, explorer)
 
-
+        
     }
 
     Types: TVestingWalletTypes;
@@ -59,46 +59,50 @@ export class VestingWallet extends ContractBase {
         return this.$read(this.$getAbiItem('function', 'duration'));
     }
 
+        
     // 0xa3f8eace
     async releasable (token: TAddress): Promise<bigint>
     // 0xfbccedae
     async releasable (): Promise<bigint>
-    async releasable (...args): Promise<bigint> {
-        let abi = this.$getAbiItemOverload([ 'function releasable(address) returns uint256', 'function releasable() returns uint256' ], args);
-        return this.$read(abi, ...args);
-    }
+        async releasable (...args): Promise<bigint> {
+            let abi = this.$getAbiItemOverload('releasable', args);
+            return this.$read(abi, ...args);
+        }
 
+        
     // 0x19165587
     async release (sender: TSender, token: TAddress): Promise<TxWriter>
     // 0x86d1a69f
     async release (sender: TSender, ): Promise<TxWriter>
-    async release (sender: TSender, ...args): Promise<TxWriter> {
-        let abi = this.$getAbiItemOverload([ 'function release(address)', 'function release()' ], args);
-        return this.$write(abi, sender, ...args);
-    }
+        async release (sender: TSender, ...args): Promise<TxWriter> {
+            let abi = this.$getAbiItemOverload('release', args);
+            return this.$write(abi, sender, ...args);
+        }
 
+        
     // 0x96132521
     async released (): Promise<bigint>
     // 0x9852595c
     async released (token: TAddress): Promise<bigint>
-    async released (...args): Promise<bigint> {
-        let abi = this.$getAbiItemOverload([ 'function released() returns uint256', 'function released(address) returns uint256' ], args);
-        return this.$read(abi, ...args);
-    }
+        async released (...args): Promise<bigint> {
+            let abi = this.$getAbiItemOverload('released', args);
+            return this.$read(abi, ...args);
+        }
 
     // 0xbe9a6555
     async start (): Promise<bigint> {
         return this.$read(this.$getAbiItem('function', 'start'));
     }
 
+        
     // 0x0a17b06b
     async vestedAmount (timestamp: number): Promise<bigint>
     // 0x810ec23b
     async vestedAmount (token: TAddress, timestamp: number): Promise<bigint>
-    async vestedAmount (...args): Promise<bigint> {
-        let abi = this.$getAbiItemOverload([ 'function vestedAmount(uint64) returns uint256', 'function vestedAmount(address, uint64) returns uint256' ], args);
-        return this.$read(abi, ...args);
-    }
+        async vestedAmount (...args): Promise<bigint> {
+            let abi = this.$getAbiItemOverload('vestedAmount', args);
+            return this.$read(abi, ...args);
+        }
 
     $call () {
         return super.$call() as IVestingWalletTxCaller;
@@ -179,7 +183,7 @@ export class VestingWallet extends ContractBase {
 
     abi: TAbiItem[] = [{"inputs":[{"internalType":"address","name":"beneficiaryAddress","type":"address"},{"internalType":"uint64","name":"startTimestamp","type":"uint64"},{"internalType":"uint64","name":"durationSeconds","type":"uint64"}],"stateMutability":"payable","type":"constructor"},{"anonymous":false,"inputs":[{"indexed":true,"internalType":"address","name":"token","type":"address"},{"indexed":false,"internalType":"uint256","name":"amount","type":"uint256"}],"name":"ERC20Released","type":"event"},{"anonymous":false,"inputs":[{"indexed":false,"internalType":"uint256","name":"amount","type":"uint256"}],"name":"EtherReleased","type":"event"},{"inputs":[],"name":"beneficiary","outputs":[{"internalType":"address","name":"","type":"address"}],"stateMutability":"view","type":"function"},{"inputs":[],"name":"duration","outputs":[{"internalType":"uint256","name":"","type":"uint256"}],"stateMutability":"view","type":"function"},{"inputs":[{"internalType":"address","name":"token","type":"address"}],"name":"releasable","outputs":[{"internalType":"uint256","name":"","type":"uint256"}],"stateMutability":"view","type":"function"},{"inputs":[],"name":"releasable","outputs":[{"internalType":"uint256","name":"","type":"uint256"}],"stateMutability":"view","type":"function"},{"inputs":[{"internalType":"address","name":"token","type":"address"}],"name":"release","outputs":[],"stateMutability":"nonpayable","type":"function"},{"inputs":[],"name":"release","outputs":[],"stateMutability":"nonpayable","type":"function"},{"inputs":[],"name":"released","outputs":[{"internalType":"uint256","name":"","type":"uint256"}],"stateMutability":"view","type":"function"},{"inputs":[{"internalType":"address","name":"token","type":"address"}],"name":"released","outputs":[{"internalType":"uint256","name":"","type":"uint256"}],"stateMutability":"view","type":"function"},{"inputs":[],"name":"start","outputs":[{"internalType":"uint256","name":"","type":"uint256"}],"stateMutability":"view","type":"function"},{"inputs":[{"internalType":"uint64","name":"timestamp","type":"uint64"}],"name":"vestedAmount","outputs":[{"internalType":"uint256","name":"","type":"uint256"}],"stateMutability":"view","type":"function"},{"inputs":[{"internalType":"address","name":"token","type":"address"},{"internalType":"uint64","name":"timestamp","type":"uint64"}],"name":"vestedAmount","outputs":[{"internalType":"uint256","name":"","type":"uint256"}],"stateMutability":"view","type":"function"},{"stateMutability":"payable","type":"receive"}]
 
-
+    
 }
 
 type TSender = TAccount & {

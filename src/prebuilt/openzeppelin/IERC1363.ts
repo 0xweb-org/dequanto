@@ -1,5 +1,5 @@
 /**
- *  AUTO-Generated Class: 2024-05-17 00:25
+ *  AUTO-Generated Class: 2026-12-17 16:17
  *  Implementation: https://etherscan.io/address/undefined#code
  */
 import di from 'a-di';
@@ -23,20 +23,20 @@ import type { TEth } from 'dequanto/models/TEth';
 import type { TOverrideReturns } from 'dequanto/utils/types';
 
 
-import { Etherscan } from 'dequanto/explorer/Etherscan'
-import { EthWeb3Client } from 'dequanto/clients/EthWeb3Client'
+import { Evmscan } from 'dequanto/explorer/Evmscan';
+import { EvmWeb3Client } from 'dequanto/clients/EvmWeb3Client';
 
 
 
 export class IERC1363 extends ContractBase {
     constructor(
         public address: TEth.Address = null,
-        public client: Web3Client = di.resolve(EthWeb3Client, ),
-        public explorer: IBlockchainExplorer = di.resolve(Etherscan, ),
+        public client: Web3Client = di.resolve(EvmWeb3Client, { platform: 'eth' }),
+        public explorer: IBlockchainExplorer = di.resolve(Evmscan, { platform: 'eth' }),
     ) {
         super(address, client, explorer)
 
-
+        
     }
 
     Types: TIERC1363Types;
@@ -55,14 +55,15 @@ export class IERC1363 extends ContractBase {
         return this.$write(this.$getAbiItem('function', 'approve'), sender, spender, amount);
     }
 
+        
     // 0x3177029f
     async approveAndCall (sender: TSender, spender: TAddress, amount: bigint): Promise<TxWriter>
     // 0xcae9ca51
     async approveAndCall (sender: TSender, spender: TAddress, amount: bigint, data: TEth.Hex): Promise<TxWriter>
-    async approveAndCall (sender: TSender, ...args): Promise<TxWriter> {
-        let abi = this.$getAbiItemOverload([ 'function approveAndCall(address, uint256) returns bool', 'function approveAndCall(address, uint256, bytes) returns bool' ], args);
-        return this.$write(abi, sender, ...args);
-    }
+        async approveAndCall (sender: TSender, ...args): Promise<TxWriter> {
+            let abi = this.$getAbiItemOverload('approveAndCall', args);
+            return this.$write(abi, sender, ...args);
+        }
 
     // 0x70a08231
     async balanceOf (account: TAddress): Promise<bigint> {
@@ -84,28 +85,30 @@ export class IERC1363 extends ContractBase {
         return this.$write(this.$getAbiItem('function', 'transfer'), sender, to, amount);
     }
 
+        
     // 0x1296ee62
     async transferAndCall (sender: TSender, to: TAddress, amount: bigint): Promise<TxWriter>
     // 0x4000aea0
     async transferAndCall (sender: TSender, to: TAddress, amount: bigint, data: TEth.Hex): Promise<TxWriter>
-    async transferAndCall (sender: TSender, ...args): Promise<TxWriter> {
-        let abi = this.$getAbiItemOverload([ 'function transferAndCall(address, uint256) returns bool', 'function transferAndCall(address, uint256, bytes) returns bool' ], args);
-        return this.$write(abi, sender, ...args);
-    }
+        async transferAndCall (sender: TSender, ...args): Promise<TxWriter> {
+            let abi = this.$getAbiItemOverload('transferAndCall', args);
+            return this.$write(abi, sender, ...args);
+        }
 
     // 0x23b872dd
     async transferFrom (sender: TSender, from: TAddress, to: TAddress, amount: bigint): Promise<TxWriter> {
         return this.$write(this.$getAbiItem('function', 'transferFrom'), sender, from, to, amount);
     }
 
+        
     // 0xc1d34b89
     async transferFromAndCall (sender: TSender, from: TAddress, to: TAddress, amount: bigint, data: TEth.Hex): Promise<TxWriter>
     // 0xd8fbe994
     async transferFromAndCall (sender: TSender, from: TAddress, to: TAddress, amount: bigint): Promise<TxWriter>
-    async transferFromAndCall (sender: TSender, ...args): Promise<TxWriter> {
-        let abi = this.$getAbiItemOverload([ 'function transferFromAndCall(address, address, uint256, bytes) returns bool', 'function transferFromAndCall(address, address, uint256) returns bool' ], args);
-        return this.$write(abi, sender, ...args);
-    }
+        async transferFromAndCall (sender: TSender, ...args): Promise<TxWriter> {
+            let abi = this.$getAbiItemOverload('transferFromAndCall', args);
+            return this.$write(abi, sender, ...args);
+        }
 
     $call () {
         return super.$call() as IIERC1363TxCaller;
@@ -186,7 +189,7 @@ export class IERC1363 extends ContractBase {
 
     abi: TAbiItem[] = [{"anonymous":false,"inputs":[{"indexed":true,"internalType":"address","name":"owner","type":"address"},{"indexed":true,"internalType":"address","name":"spender","type":"address"},{"indexed":false,"internalType":"uint256","name":"value","type":"uint256"}],"name":"Approval","type":"event"},{"anonymous":false,"inputs":[{"indexed":true,"internalType":"address","name":"from","type":"address"},{"indexed":true,"internalType":"address","name":"to","type":"address"},{"indexed":false,"internalType":"uint256","name":"value","type":"uint256"}],"name":"Transfer","type":"event"},{"inputs":[{"internalType":"address","name":"owner","type":"address"},{"internalType":"address","name":"spender","type":"address"}],"name":"allowance","outputs":[{"internalType":"uint256","name":"","type":"uint256"}],"stateMutability":"view","type":"function"},{"inputs":[{"internalType":"address","name":"spender","type":"address"},{"internalType":"uint256","name":"amount","type":"uint256"}],"name":"approve","outputs":[{"internalType":"bool","name":"","type":"bool"}],"stateMutability":"nonpayable","type":"function"},{"inputs":[{"internalType":"address","name":"spender","type":"address"},{"internalType":"uint256","name":"amount","type":"uint256"}],"name":"approveAndCall","outputs":[{"internalType":"bool","name":"","type":"bool"}],"stateMutability":"nonpayable","type":"function"},{"inputs":[{"internalType":"address","name":"spender","type":"address"},{"internalType":"uint256","name":"amount","type":"uint256"},{"internalType":"bytes","name":"data","type":"bytes"}],"name":"approveAndCall","outputs":[{"internalType":"bool","name":"","type":"bool"}],"stateMutability":"nonpayable","type":"function"},{"inputs":[{"internalType":"address","name":"account","type":"address"}],"name":"balanceOf","outputs":[{"internalType":"uint256","name":"","type":"uint256"}],"stateMutability":"view","type":"function"},{"inputs":[{"internalType":"bytes4","name":"interfaceId","type":"bytes4"}],"name":"supportsInterface","outputs":[{"internalType":"bool","name":"","type":"bool"}],"stateMutability":"view","type":"function"},{"inputs":[],"name":"totalSupply","outputs":[{"internalType":"uint256","name":"","type":"uint256"}],"stateMutability":"view","type":"function"},{"inputs":[{"internalType":"address","name":"to","type":"address"},{"internalType":"uint256","name":"amount","type":"uint256"}],"name":"transfer","outputs":[{"internalType":"bool","name":"","type":"bool"}],"stateMutability":"nonpayable","type":"function"},{"inputs":[{"internalType":"address","name":"to","type":"address"},{"internalType":"uint256","name":"amount","type":"uint256"}],"name":"transferAndCall","outputs":[{"internalType":"bool","name":"","type":"bool"}],"stateMutability":"nonpayable","type":"function"},{"inputs":[{"internalType":"address","name":"to","type":"address"},{"internalType":"uint256","name":"amount","type":"uint256"},{"internalType":"bytes","name":"data","type":"bytes"}],"name":"transferAndCall","outputs":[{"internalType":"bool","name":"","type":"bool"}],"stateMutability":"nonpayable","type":"function"},{"inputs":[{"internalType":"address","name":"from","type":"address"},{"internalType":"address","name":"to","type":"address"},{"internalType":"uint256","name":"amount","type":"uint256"}],"name":"transferFrom","outputs":[{"internalType":"bool","name":"","type":"bool"}],"stateMutability":"nonpayable","type":"function"},{"inputs":[{"internalType":"address","name":"from","type":"address"},{"internalType":"address","name":"to","type":"address"},{"internalType":"uint256","name":"amount","type":"uint256"},{"internalType":"bytes","name":"data","type":"bytes"}],"name":"transferFromAndCall","outputs":[{"internalType":"bool","name":"","type":"bool"}],"stateMutability":"nonpayable","type":"function"},{"inputs":[{"internalType":"address","name":"from","type":"address"},{"internalType":"address","name":"to","type":"address"},{"internalType":"uint256","name":"amount","type":"uint256"}],"name":"transferFromAndCall","outputs":[{"internalType":"bool","name":"","type":"bool"}],"stateMutability":"nonpayable","type":"function"}]
 
-
+    
 }
 
 type TSender = TAccount & {
