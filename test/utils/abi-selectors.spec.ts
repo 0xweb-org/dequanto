@@ -32,16 +32,27 @@ UTest.create({
         };
         eq_($abi.getSelectorFromAbi(tuple), $abi.getSelectorFromAbi('foo((uint256,address)[2][])'));
     },
+    'compute error selectors and event topic hashes'() {
+        eq_($abi.getSelectorFromAbi({ type: 'error', name: 'Error', inputs: [{ type: 'string' }] }), '0x08c379a0');
+        eq_($abi.getSelectorFromAbi('error Error(string message)'), '0x08c379a0');
+        const topic = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef';
+        eq_($abi.getSelectorFromAbi({
+            type: 'event',
+            name: 'Transfer',
+            inputs: [{ type: 'address', indexed: true }, { type: 'address', indexed: true }, { type: 'uint256' }],
+        }), topic);
+        eq_($abi.getSelectorFromAbi('  event Transfer(address indexed from, address indexed to, uint value)'), topic);
+    },
     'find function ABI by selector and calldata'() {
         const overload: TAbiItem = { type: 'function', name: 'transfer', inputs: [{ type: 'address' }] };
         const abi: TAbiItem[] = [
             { ...transfer, type: 'event' },
-            { ...transfer, type: 'error' },
             { type: 'constructor' },
             { type: 'fallback' },
             { type: 'receive' },
             overload,
             transfer,
+            { ...transfer, type: 'error' },
         ];
         eq_($abi.findAbiBySelector('0xA9059CBB', abi), transfer);
         eq_($abi.findAbiBySelector($abi.getSelectorFromAbi(overload), abi), overload);
@@ -52,6 +63,24 @@ UTest.create({
         eq_($abi.findAbiBySelector(data, abi), null);
         eq_($abi.findAbiBySelector('0x12345678', abi), null);
         eq_($abi.findAbiBySelector('0xa9059cbb', []), null);
-        eq_($abi.findAbiBySelector('0xa9059cbb', [{ ...transfer, type: 'error' }]), null);
+    },
+    'find error selectors and event topics'() {
+        const error: TAbiItem = { ...transfer, type: 'error' };
+        const event: TAbiItem = {
+            type: 'event', name: 'Transfer',
+            inputs: [{ type: 'address', indexed: true }, { type: 'address', indexed: true }, { type: 'uint256' }]
+        };
+        const topic = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef';
+        const abi: TAbiItem[] = [{ type: 'constructor' }, { type: 'fallback' }, { type: 'receive' }, error, transfer, event];
+        eq_($abi.findAbiBySelector('0xA9059CBB', abi), error);
+        eq_($abi.findAbiByData('0xa9059cbb', abi), error);
+        eq_($abi.findAbiBySelector(topic, abi), event);
+        eq_($abi.findAbiBySelector(topic.toUpperCase(), abi), event);
+        eq_($abi.findAbiBySelector(topic, [transfer, error]), null);
+        eq_($abi.findAbiBySelector(topic.slice(0, 10), [event]), null);
+        eq_($abi.findAbiBySelector(topic, [event, { ...event }]), event);
+        for (const invalid of [null, '', '0x', topic.slice(0, -2), topic + '00', topic.slice(0, -1) + 'z', '0x' + '00'.repeat(32)]) {
+            eq_($abi.findAbiBySelector(invalid, abi), null);
+        }
     },
 });

@@ -18,6 +18,7 @@ import { EvmBytecode } from 'dequanto/evm/EvmBytecode';
 import { $bytecode } from 'dequanto/evm/utils/$bytecode';
 import { $hex } from './$hex';
 import { $is } from './$is';
+import { $abi } from 'dequanto/abi/$abi';
 
 export namespace $contract {
 
@@ -175,69 +176,7 @@ export namespace $contract {
     }
 
     export function parseLogWithAbi(log: TEth.Log, mix: TAbiItem[] | TAbiItem | string): ITxLogItem {
-        let abiItem: TAbiItem;
-        if (typeof mix === 'string') {
-            abiItem = $abiParser.parseMethod(mix);
-        } else if (Array.isArray(mix)) {
-            abiItem = mix.find(x => {
-                let topic = log.topics[0];
-                let sig = $abiUtils.getTopicSignature(x);
-                return topic === sig;
-            });
-            if (abiItem == null) {
-                $logger.log(`Abi not found for ${log.topics[0]} within ${mix.map(x => x.name)}`);
-                return <any>{
-                    event: 'Unknown',
-                    ...log,
-                }
-            }
-        } else {
-            abiItem = mix;
-        }
-
-        let inputs = abiItem.inputs;
-        if (log.topics.length === 1) {
-            // Only the event signature is present: all arguments are encoded in data.
-            inputs = inputs.map(input => ({ ...input, indexed: false }));
-        } else if (inputs.every(input => input.indexed == null)) {
-            // Without indexed metadata, retain the legacy assumption that topics
-            // correspond to the leading arguments. Non-leading topics need an explicit ABI.
-            let indexedCount = log.topics.length - 1;
-            $require.True(indexedCount <= inputs.length, 'More event topics than ABI inputs');
-            inputs = inputs.map((input, i) => ({ ...input, indexed: i < indexedCount }));
-        }
-        let dataInputs = inputs.filter(input => input.indexed !== true);
-        let values = dataInputs.length > 0 ? $abiCoder.decode(dataInputs, log.data) : [];
-        let topicIndex = 1;
-        let dataIndex = 0;
-        let args = inputs.map(input => {
-            let value;
-            if (input.indexed === true) {
-                let bytes = log.topics[topicIndex++];
-                // Indexed reference types contain hashes, including static arrays and tuples.
-                let isHash = input.type === 'string' || input.type === 'bytes'
-                    || input.type.includes('[') || input.type.startsWith('tuple');
-                value = isHash ? bytes : $abiCoder.decode([input], bytes)[0];
-            } else {
-                value = values[dataIndex++];
-            }
-            return { name: input.name, value };
-        });
-        let params = args.reduce((agr, arg) => {
-            agr[arg.name] = arg.value;
-            return agr;
-        }, {});
-
-        return {
-            id: log.blockNumber * 100_000 + log.logIndex,
-            blockNumber: log.blockNumber,
-            logIndex: log.logIndex,
-            transactionHash: log.transactionHash,
-            address: log.address,
-            event: abiItem.name,
-            arguments: args,
-            params: params,
-        };
+        return $abi.decodeLog(log, mix);
     }
 
     export function formatCall(call: { method?, type?, params?}) {

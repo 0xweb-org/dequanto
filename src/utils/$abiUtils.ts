@@ -175,12 +175,20 @@ export namespace $abiUtils {
     }
 
     /**
-     * Parses a human-readable ABI declaration, including its type keyword, into JSON ABI.
+     * Parses a human-readable ABI declaration or bare function signature into JSON ABI.
      * Uses fragment JSON defaults: functions include constant/payable, and non-indexed
      * event inputs may omit indexed. Source-only metadata such as internalType is not retained.
      */
     export function parseAbi (str: string): TAbiItem {
-        return JSON.parse(Fragment.from(str).format('json'));
+        str = str.trim();
+        if (/\)\s*:/.test(str)) {
+            // Parse custom return syntax: foo(): uint256.
+            return $abiParser.parseMethod(str);
+        }
+        if (/^[\w$]+\s*\(/.test(str) && !/^(constructor|fallback|receive)\s*\(/.test(str)) {
+            str = `function ${str}`;
+        }
+        return Fragment.from(str).toJSON() as TAbiItem;
     }
 
     /** Serializes a JSON ABI item as a full human-readable declaration, including parameter names. */

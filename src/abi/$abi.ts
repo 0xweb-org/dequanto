@@ -1,5 +1,5 @@
 import { TAbiInput, TAbiItem, TAbiOutput } from 'dequanto/types/TAbi';
-import { FunctionFragment, ParamType } from './fragments';
+import { ErrorFragment, EventFragment, FunctionFragment, ParamType } from './fragments';
 import { TEth } from 'dequanto/models/TEth';
 import { $abiCoder } from './$abiCoder';
 import { $abiUtils } from 'dequanto/utils/$abiUtils';
@@ -7,6 +7,10 @@ import { $abiParser } from 'dequanto/utils/$abiParser';
 import { $hex } from 'dequanto/utils/$hex';
 import alot from 'alot';
 import { $types } from 'dequanto/solidity/utils/$types';
+import { $is } from 'dequanto/utils/$is';
+import { ITxLogItem } from 'dequanto/txs/receipt/ITxLogItem';
+import { $logger } from 'dequanto/utils/$logger';
+import { $require } from 'dequanto/utils/$require';
 
 export namespace $abi {
     type TAbiType = string | ParamType | TAbiInput;
@@ -20,7 +24,7 @@ export namespace $abi {
     export function encode(types: TAbiType | TAbiType[], values: any | any[]): TEth.Hex {
         const isSingle = Array.isArray(types) === false;
         const arr = ensureTypes(types);
-        const hex = $abiCoder.encode(arr, isSingle ? [ values ] : values);
+        const hex = $abiCoder.encode(arr, isSingle ? [values] : values);
         return hex;
     }
 
@@ -46,23 +50,42 @@ export namespace $abi {
         return data.substring(0, 10).toLowerCase() as TEth.Hex;
     }
 
-    /** Computes the selector from a function ABI item or human-readable declaration. */
+    /** Computes the four-byte selector for a function or error, or the full topic hash for an event, from an ABI item or human-readable declaration. */
     export function getSelectorFromAbi(abi: string | TAbiItem): TEth.Hex {
+        if (typeof abi === 'string') {
+            abi = $abiUtils.parseAbi(abi);
+        }
+        if (abi.type === 'event') {
+            return EventFragment.from(abi).topicHash as TEth.Hex;
+        }
+        if (abi.type === 'error') {
+            return ErrorFragment.from(abi).selector as TEth.Hex;
+        }
         return FunctionFragment.from(abi).selector as TEth.Hex;
     }
 
-    /** Returns the first matching function ABI, or null. Does not validate encoded arguments. */
+    /** Returns the first matching function or error ABI, or null. Does not validate encoded arguments. */
     export function findAbiByData(data: string, abi: TAbiItem[]): TAbiItem | null {
         return findAbiBySelector(getSelectorFromData(data), abi);
     }
 
-    /** Returns the first matching function ABI, or null for an invalid or unknown selector. */
+    /** Returns the first matching function/error ABI for a four-byte selector or event ABI for a 32-byte topic hash, or null for invalid or unknown input. */
     export function findAbiBySelector(selector: string, abi: TAbiItem[]): TAbiItem | null {
-        if (typeof selector !== 'string' || /^0x[\da-f]{8}$/i.test(selector) === false) {
+        if (!$is.Hex(selector)) {
             return null;
         }
         selector = selector.toLowerCase();
-        return abi.find(item => item.type === 'function' && getSelectorFromAbi(item) === selector) ?? null;
+        const isTopic = selector.length === 66;
+        const isFn = selector.length === 10;
+        if (!isTopic && !isFn) {
+            return null;
+        }
+        return abi.find(item => {
+            const matchesType = isTopic
+                ? item.type === 'event'
+                : item.type === 'function' || item.type === 'error';
+            return matchesType && getSelectorFromAbi(item) === selector;
+        }) ?? null;
     }
 
     export function decodeReturn<T = any>(abi: string | TAbiItem | TAbiOutput[], hex: string): T {
@@ -125,8 +148,70 @@ export namespace $abi {
         }
     }
 
-    function ensureTypes (types: TAbiType | TAbiType[]): TAbiType[] {
-        let arr = Array.isArray(types) ? types : [ types ];
+    export function decodeLog(log: TEth.Log, mix: TAbiItem[] | TAbiItem | string): ITxLogItem {
+        let abiItem: TAbiItem;
+        if (typeof mix === 'string') {
+            abiItem = $abiParser.parseMethod(mix);
+        } else if (Array.isArray(mix)) {
+            abiItem = findAbiBySelector(log.topics[0], mix);
+            if (abiItem == null) {
+                $logger.log(`Abi not found for ${log.topics[0]} within ${mix.map(x => x.name)}`);
+                return <any>{
+                    event: 'Unknown',
+                    ...log,
+                }
+            }
+        } else {
+            abiItem = mix;
+        }
+
+        let inputs = abiItem.inputs;
+        if (log.topics.length === 1) {
+            // Only the event signature is present: all arguments are encoded in data.
+            inputs = inputs.map(input => ({ ...input, indexed: false }));
+        } else if (inputs.every(input => input.indexed == null)) {
+            // Without indexed metadata, retain the legacy assumption that topics
+            // correspond to the leading arguments. Non-leading topics need an explicit ABI.
+            let indexedCount = log.topics.length - 1;
+            $require.True(indexedCount <= inputs.length, 'More event topics than ABI inputs');
+            inputs = inputs.map((input, i) => ({ ...input, indexed: i < indexedCount }));
+        }
+        let dataInputs = inputs.filter(input => input.indexed !== true);
+        let values = dataInputs.length > 0 ? $abiCoder.decode(dataInputs, log.data) : [];
+        let topicIndex = 1;
+        let dataIndex = 0;
+        let args = inputs.map(input => {
+            let value;
+            if (input.indexed === true) {
+                let bytes = log.topics[topicIndex++];
+                // Indexed reference types contain hashes, including static arrays and tuples.
+                let isHash = input.type === 'string' || input.type === 'bytes'
+                    || input.type.includes('[') || input.type.startsWith('tuple');
+                value = isHash ? bytes : $abiCoder.decode([input], bytes)[0];
+            } else {
+                value = values[dataIndex++];
+            }
+            return { name: input.name, value };
+        });
+        let params = args.reduce((agr, arg) => {
+            agr[arg.name] = arg.value;
+            return agr;
+        }, {});
+
+        return {
+            id: log.blockNumber * 100_000 + log.logIndex,
+            blockNumber: log.blockNumber,
+            logIndex: log.logIndex,
+            transactionHash: log.transactionHash,
+            address: log.address,
+            event: abiItem.name,
+            arguments: args,
+            params: params,
+        };
+    }
+
+    function ensureTypes(types: TAbiType | TAbiType[]): TAbiType[] {
+        let arr = Array.isArray(types) ? types : [types];
         return arr.map($abiCoder.normalizeType);
     }
 }

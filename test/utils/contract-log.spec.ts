@@ -161,6 +161,20 @@ UTest.create({
         deepEq_($contract.parseLogWithAbi(test.log, [test.abi]), test.expected);
         deepEq_(test.abi.inputs.map(input => input.name), ['value', 'account', 'previous', 'next']);
     },
+    'matches event topics case-insensitively within mixed ABI lists'() {
+        const test = changed(42n);
+        const abi: TAbiItem[] = [
+            { type: 'constructor' },
+            { type: 'fallback' },
+            { type: 'receive' },
+            { ...test.abi, type: 'function', inputs: [] },
+            { ...test.abi, type: 'error', inputs: [] },
+            test.abi,
+        ];
+        const log = { ...test.log, topics: [...test.log.topics] };
+        log.topics[0] = log.topics[0].toUpperCase() as typeof log.topics[0];
+        deepEq_($contract.parseLogWithAbi(log, abi), test.expected);
+    },
     'preserves all indexed reference hashes and decodes scalars and non-indexed composites'() {
         let tests = [...references(), scalars(), nonIndexed()];
         for (let test of tests) {

@@ -631,6 +631,25 @@ export class ParamType {
         this.arrayChildren = arrayChildren;
     }
 
+    /** Returns the parameter JSON ABI object without serializing it. */
+    toJSON(): JsonFragmentType {
+        const name = this.name ?? "";
+        if (this.isArray()) {
+            const child = this.arrayChildren.toJSON();
+            return {
+                ...child,
+                name,
+                type: child.type + `[${ (this.arrayLength < 0 ? "": String(this.arrayLength)) }]`
+            };
+        }
+        return {
+            type: this.baseType === "tuple" ? "tuple" : this.type,
+            name,
+            ...(typeof this.indexed === "boolean" ? { indexed: this.indexed } : {}),
+            ...(this.isTuple() ? { components: this.components.map(c => c.toJSON()) } : {})
+        };
+    }
+
     /**
      *  Return a string representation of this type
      *
@@ -646,26 +665,7 @@ export class ParamType {
         format ??= "sighash";
 
         if (format === "json") {
-            const name = this.name ?? "";
-
-            if (this.isArray()) {
-                const result = JSON.parse(this.arrayChildren.format("json"));
-                result.name = name;
-                result.type += `[${ (this.arrayLength < 0 ? "": String(this.arrayLength)) }]`;
-                return JSON.stringify(result);
-            }
-
-            const result: any = {
-                type: ((this.baseType === "tuple") ? "tuple": this.type),
-                name
-            };
-
-
-            if (typeof(this.indexed) === "boolean") { result.indexed = this.indexed; }
-            if (this.isTuple()) {
-                result.components = this.components.map((c) => JSON.parse(c.format(format)));
-            }
-            return JSON.stringify(result);
+            return JSON.stringify(this.toJSON());
         }
 
         let result = "";
@@ -965,6 +965,9 @@ export abstract class Fragment {
      */
     abstract format(format?: FormatType): string;
 
+    /** Returns the JSON ABI object without serializing it, using the same fields as format("json"). */
+    abstract toJSON(): object;
+
     /**
      *  Creates a new **Fragment** for %%obj%%, which can be any supported
      *  ABI fragment type
@@ -1094,17 +1097,22 @@ export class ErrorFragment extends NamedFragment {
         return $contract.keccak256(this.format("sighash")).substring(0, 10);
     }
 
+    /** Returns the JSON ABI object without serializing it. */
+    toJSON() {
+        return {
+            type: "error",
+            name: this.name,
+            inputs: this.inputs.map((input) => input.toJSON()),
+        };
+    }
+
     /**
      *  Returns a string representation of this fragment as %%format%%
      */
     format(format?: FormatType): string {
         if (format == null) { format = "sighash"; }
         if (format === "json") {
-            return JSON.stringify({
-                type: "error",
-                name: this.name,
-                inputs: this.inputs.map((input) => JSON.parse(input.format(format))),
-            });
+            return JSON.stringify(this.toJSON());
         }
 
         const result: Array<string> = [ ];
@@ -1168,18 +1176,23 @@ export class EventFragment extends NamedFragment {
         return $contract.keccak256(this.format("sighash"));
     }
 
+    /** Returns the JSON ABI object without serializing it. */
+    toJSON() {
+        return {
+            type: "event",
+            anonymous: this.anonymous,
+            name: this.name,
+            inputs: this.inputs.map((i) => i.toJSON())
+        };
+    }
+
     /**
      *  Returns a string representation of this event as %%format%%
      */
     format(format?: FormatType): string {
         if (format == null) { format = "sighash"; }
         if (format === "json") {
-            return JSON.stringify({
-                type: "event",
-                anonymous: this.anonymous,
-                name: this.name,
-                inputs: this.inputs.map((i) => JSON.parse(i.format(format)))
-            });
+            return JSON.stringify(this.toJSON());
         }
 
         const result: Array<string> = [ ];
@@ -1258,6 +1271,17 @@ export class ConstructorFragment extends Fragment {
         this.gas = gas;
     }
 
+    /** Returns the JSON ABI object without serializing it. */
+    toJSON() {
+        return {
+            type: "constructor",
+            stateMutability: (this.payable ? "payable": "undefined"),
+            payable: this.payable,
+            ...(this.gas != null ? { gas: this.gas } : {}),
+            inputs: this.inputs.map((i) => i.toJSON())
+        };
+    }
+
     /**
      *  Returns a string representation of this constructor as %%format%%
      */
@@ -1265,13 +1289,7 @@ export class ConstructorFragment extends Fragment {
         $require.True(format != null && format !== "sighash", "UNSUPPORTED_OPERATION: cannot format a constructor for sighash");
 
         if (format === "json") {
-            return JSON.stringify({
-                type: "constructor",
-                stateMutability: (this.payable ? "payable": "undefined"),
-                payable: this.payable,
-                gas: ((this.gas != null) ? this.gas: undefined),
-                inputs: this.inputs.map((i) => JSON.parse(i.format(format)))
-            });
+            return JSON.stringify(this.toJSON());
         }
 
         const result = [ `constructor${ joinParams(format, this.inputs) }` ];
@@ -1333,6 +1351,14 @@ export class FallbackFragment extends Fragment {
         this.payable = payable;
     }
 
+    /** Returns the JSON ABI object without serializing it. */
+    toJSON() {
+        return {
+            type: this.inputs.length === 0 ? "receive" : "fallback",
+            stateMutability: this.payable ? "payable" : "nonpayable"
+        };
+    }
+
     /**
      *  Returns a string representation of this fallback as %%format%%
      */
@@ -1340,8 +1366,7 @@ export class FallbackFragment extends Fragment {
         const type = ((this.inputs.length === 0) ? "receive": "fallback");
 
         if (format === "json") {
-            const stateMutability = (this.payable ? "payable": "nonpayable");
-            return JSON.stringify({ type, stateMutability });
+            return JSON.stringify(this.toJSON());
         }
 
         return `${ type }()${ this.payable ? " payable": "" }`;
@@ -1480,22 +1505,27 @@ export class FunctionFragment extends NamedFragment {
         return $contract.keccak256(this.format("sighash")).substring(0, 10);
     }
 
+    /** Returns the JSON ABI object without serializing it. */
+    toJSON() {
+        return {
+            type: "function",
+            name: this.name,
+            constant: this.constant,
+            ...(this.stateMutability !== "nonpayable" ? { stateMutability: this.stateMutability } : {}),
+            payable: this.payable,
+            ...(this.gas != null ? { gas: this.gas } : {}),
+            inputs: this.inputs.map((i) => i.toJSON()),
+            outputs: this.outputs.map((o) => o.toJSON()),
+        };
+    }
+
     /**
      *  Returns a string representation of this function as %%format%%
      */
     format(format?: FormatType): string {
         if (format == null) { format = "sighash"; }
         if (format === "json") {
-            return JSON.stringify({
-                type: "function",
-                name: this.name,
-                constant: this.constant,
-                stateMutability: ((this.stateMutability !== "nonpayable") ? this.stateMutability: undefined),
-                payable: this.payable,
-                gas: ((this.gas != null) ? this.gas: undefined),
-                inputs: this.inputs.map((i) => JSON.parse(i.format(format))),
-                outputs: this.outputs.map((o) => JSON.parse(o.format(format))),
-            });
+            return JSON.stringify(this.toJSON());
         }
 
         const result: Array<string> = [];
@@ -1606,6 +1636,11 @@ export class StructFragment extends NamedFragment {
     constructor(guard: any, name: string, inputs: ReadonlyArray<ParamType>) {
         super(guard, "struct", name, inputs);
         //Object.defineProperty(this, internal, { value: StructFragmentInternal });
+    }
+
+    /** Struct JSON formatting is unsupported, matching format(). */
+    toJSON(): never {
+        throw new Error("@TODO");
     }
 
     /**
