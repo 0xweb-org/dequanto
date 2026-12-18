@@ -42,7 +42,11 @@ export namespace $abi {
         return $abiUtils.serializeMethodCallData(abi, params);
     }
 
-    /** Decodes call arguments using the first matching ABI. Returns named params when all inputs have names, otherwise positional params. */
+    /**
+     * Decodes call arguments using the first matching ABI.
+     * Returns args as a { name, value }[] array in ABI input order.
+     * Returns named params when all inputs have names, otherwise positional params.
+     */
     export function decodeCall(inputHex: string, abis: TAbiItem[]) {
         if (abis == null || abis.length === 0 || inputHex == null) {
             return null;
@@ -62,6 +66,9 @@ export namespace $abi {
             return null;
         }
         let params: any = $abiCoder.decode(abi.inputs, bytesHex);
+        let args = alot(abi.inputs).map((x, i) => {
+            return { name: x.name, value: params[i] }
+        }).toArray();
 
         let asObject = abi.inputs.every(x => x.name != null);
         if (asObject) {
@@ -71,7 +78,8 @@ export namespace $abi {
         }
         return {
             method: abi.name,
-            params
+            params,
+            args,
         };
     }
 
