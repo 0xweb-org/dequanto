@@ -11,7 +11,6 @@ import { $abiParser } from './$abiParser';
 import { $require } from './$require';
 import { $buffer } from './$buffer';
 import { TEth } from 'dequanto/models/TEth';
-import { $abiCoder } from 'dequanto/abi/$abiCoder';
 import { $logger } from './$logger';
 
 import { EvmBytecode } from 'dequanto/evm/EvmBytecode';
@@ -78,35 +77,7 @@ export namespace $contract {
     }
 
     export function parseInputData(inputHex: string, abis: TAbiItem[]) {
-        if (abis == null || abis.length === 0 || inputHex == null) {
-            return null;
-        }
-        let str = inputHex.substring(2);
-        if (str === '') {
-            return null;
-        }
-        let methodHex = `0x${str.substring(0, 8)}`;
-        let bytesHex = `0x${str.substring(8)}`;
-
-        let abi = abis.find(abi => {
-            let sig = $abiUtils.getMethodSignature(abi);
-            return sig === methodHex;
-        });
-        if (abi == null) {
-            return null;
-        }
-        let params: any = $abiCoder.decode(abi.inputs, bytesHex);
-
-        let asObject = abi.inputs.every(x => x.name != null);
-        if (asObject) {
-            params = alot(abi.inputs).map((x, i) => {
-                return { key: x.name, value: params[i] }
-            }).toDictionary(x => x.key, x => x.value);
-        }
-        return {
-            method: abi.name,
-            params
-        };
+        return $abi.decodeCall(inputHex, abis);
     }
 
     export function decodeDeploymentArguments(input: TEth.Hex, ctorAbi: TAbiItem) {

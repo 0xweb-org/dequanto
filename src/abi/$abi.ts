@@ -42,6 +42,39 @@ export namespace $abi {
         return $abiUtils.serializeMethodCallData(abi, params);
     }
 
+    /** Decodes call arguments using the first matching ABI. Returns named params when all inputs have names, otherwise positional params. */
+    export function decodeCall(inputHex: string, abis: TAbiItem[]) {
+        if (abis == null || abis.length === 0 || inputHex == null) {
+            return null;
+        }
+        let str = inputHex.substring(2);
+        if (str === '') {
+            return null;
+        }
+        let methodHex = `0x${str.substring(0, 8)}`;
+        let bytesHex = `0x${str.substring(8)}`;
+
+        let abi = abis.find(abi => {
+            let sig = $abiUtils.getMethodSignature(abi);
+            return sig === methodHex;
+        });
+        if (abi == null) {
+            return null;
+        }
+        let params: any = $abiCoder.decode(abi.inputs, bytesHex);
+
+        let asObject = abi.inputs.every(x => x.name != null);
+        if (asObject) {
+            params = alot(abi.inputs).map((x, i) => {
+                return { key: x.name, value: params[i] }
+            }).toDictionary(x => x.key, x => x.value);
+        }
+        return {
+            method: abi.name,
+            params
+        };
+    }
+
     /** Returns the lowercase four-byte selector, or null for invalid or shorter calldata. */
     export function getSelectorFromData(data: string): TEth.Hex | null {
         if (typeof data !== 'string' || /^0x[\da-f]{8}(?:[\da-f]{2})*$/i.test(data) === false) {

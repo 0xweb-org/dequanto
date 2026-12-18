@@ -73,6 +73,22 @@ UTest.create({
         eq_(fromString, expected);
         eq_(fromJson, expected);
     },
+    'decode call arguments through both entry points'() {
+        const named: TEth.Abi.Item = {
+            type: 'function', name: 'setValue', inputs: [{ name: 'value', type: 'uint256' }]
+        };
+        const positional: TEth.Abi.Item = {
+            ...named, inputs: [{ type: 'uint256' }]
+        };
+        const data = $abi.encodeCall(named, [42n]);
+        for (const decode of [$abi.decodeCall, $contract.parseInputData]) {
+            deepEq_(decode(data, [named]), { method: 'setValue', params: { value: 42n } });
+            deepEq_(decode(data, [positional]), { method: 'setValue', params: [42n] });
+            eq_(decode('0x', [named]) === null, true);
+            eq_(decode(data, []) === null, true);
+            eq_(decode('0x12345678', [named]) === null, true);
+        }
+    },
     'decode return data'() {
         let owner = '0x0000000000000000000000000000000000000002';
 
