@@ -1,5 +1,5 @@
 /**
- *  AUTO-Generated Class: 2026-12-17 16:38
+ *  AUTO-Generated Class: 2026-12-20 12:15
  *  Implementation: ./node_modules/@openzeppelin/contracts/proxy/transparent/TransparentUpgradeableProxy.sol
  */
 import di from 'a-di';

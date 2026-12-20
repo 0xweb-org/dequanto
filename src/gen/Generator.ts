@@ -64,6 +64,8 @@ export interface IGenerateOptions {
 
     /** Sources will not be saved if FALSE */
     saveSources?: boolean
+
+    date?: string
 }
 const KEYS = {
     'platform': 1,
@@ -247,7 +249,8 @@ export class Generator {
             saveAbi: this.options.saveAbi,
             saveSources: this.options.saveSources,
             client: this.client,
-            artifact
+            artifact,
+            date: this.options.date,
         });
     }
 

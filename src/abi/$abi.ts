@@ -11,6 +11,7 @@ import { $is } from 'dequanto/utils/$is';
 import { ITxLogItem } from 'dequanto/txs/receipt/ITxLogItem';
 import { $logger } from 'dequanto/utils/$logger';
 import { $require } from 'dequanto/utils/$require';
+import { AbiCoder } from './abi-coder';
 
 export namespace $abi {
     type TAbiType = string | ParamType | TAbiInput;
@@ -189,12 +190,76 @@ export namespace $abi {
         }
     }
 
+    /**
+     * Selects a non-anonymous event by signature and decodability. Exact declared
+     * layouts take precedence over trailing-indexed and legacy metadata fallbacks.
+     * Returns null for unknown signatures; throws for invalid logs or ambiguous
+     * distinct layouts. Equivalent layouts with different names are duplicates.
+     * Anonymous events must be passed directly to decodeLog.
+     */
+    export function findAbiForLog(log: TEth.Log, abis: TAbiItem[]): TAbiItem | null {
+        const topic = log.topics[0]?.toLowerCase();
+        const candidates = abis.filter(abi => abi.type === 'event'
+            && !abi.anonymous
+            && getSelectorFromAbi(abi) === topic
+        );
+        if (candidates.length === 0) {
+            return null;
+        }
+        const count = log.topics.length - 1;
+        const exact: TAbiItem[] = [];
+        const fallback: TAbiItem[] = [];
+        for (const abi of candidates) {
+            const inputs = abi.inputs ?? [];
+            const declared = inputs.filter(input => input.indexed === true).length;
+            if (declared === count) {
+                exact.push(abi);
+            } else {
+                fallback.push(abi);
+            }
+        }
+        // Filter exact layouts by count; let getLogInputs validate all fallback candidates.
+        for (const { tolerant, matches } of [
+            { tolerant: false, matches: exact },
+            { tolerant: true, matches: fallback },
+        ]) {
+            const valid = new Map<string, TAbiItem>();
+            for (const abi of matches) {
+                try {
+                    const inputs = getLogInputs(log, abi, tolerant);
+                    decodeLogArguments(log, abi, inputs);
+                    const layout = inputs.map(input => input.indexed ? '1' : '0').join('');
+                    if (!valid.has(layout)) {
+                        valid.set(layout, abi);
+                    }
+                } catch {
+                    // This candidate cannot decode the complete log in this pass.
+                }
+            }
+            if (valid.size > 1) {
+                throw new Error(`Ambiguous event ABI layouts for ${log.topics[0]}`);
+            }
+            if (valid.size === 1) {
+                return valid.values().next().value;
+            }
+        }
+        throw new Error(`No event ABI layout can decode log ${log.topics[0]}`);
+    }
+
+    /**
+     * Decodes the declared layout first. If argument topics are missing, only the
+     * last indexed arguments may move to data; retained topics keep their order.
+     * ABIs without any indexed metadata retain legacy leading-topic inference.
+     * Each returned argument exposes its effective indexed flag; the ABI is unchanged.
+     * Payloads must be complete canonical ABI encodings. Indexed references remain hashes.
+     */
     export function decodeLog(log: TEth.Log, mix: TAbiItem[] | TAbiItem | string): ITxLogItem {
         let abiItem: TAbiItem;
         if (typeof mix === 'string') {
             abiItem = $abiParser.parseMethod(mix);
+            abiItem.anonymous = /\banonymous\s*$/.test(mix);
         } else if (Array.isArray(mix)) {
-            abiItem = findAbiBySelector(log.topics[0], mix);
+            abiItem = findAbiForLog(log, mix);
             if (abiItem == null) {
                 $logger.log(`Abi not found for ${log.topics[0]} within ${mix.map(x => x.name)}`);
                 return <any>{
@@ -206,34 +271,12 @@ export namespace $abi {
             abiItem = mix;
         }
 
-        let inputs = abiItem.inputs;
-        if (log.topics.length === 1) {
-            // Only the event signature is present: all arguments are encoded in data.
-            inputs = inputs.map(input => ({ ...input, indexed: false }));
-        } else if (inputs.every(input => input.indexed == null)) {
-            // Without indexed metadata, retain the legacy assumption that topics
-            // correspond to the leading arguments. Non-leading topics need an explicit ABI.
-            let indexedCount = log.topics.length - 1;
-            $require.True(indexedCount <= inputs.length, 'More event topics than ABI inputs');
-            inputs = inputs.map((input, i) => ({ ...input, indexed: i < indexedCount }));
+        let args: ITxLogItem['arguments'];
+        try {
+            args = decodeLogArguments(log, abiItem, getLogInputs(log, abiItem, false));
+        } catch {
+            args = decodeLogArguments(log, abiItem, getLogInputs(log, abiItem, true));
         }
-        let dataInputs = inputs.filter(input => input.indexed !== true);
-        let values = dataInputs.length > 0 ? $abiCoder.decode(dataInputs, log.data) : [];
-        let topicIndex = 1;
-        let dataIndex = 0;
-        let args = inputs.map(input => {
-            let value;
-            if (input.indexed === true) {
-                let bytes = log.topics[topicIndex++];
-                // Indexed reference types contain hashes, including static arrays and tuples.
-                let isHash = input.type === 'string' || input.type === 'bytes'
-                    || input.type.includes('[') || input.type.startsWith('tuple');
-                value = isHash ? bytes : $abiCoder.decode([input], bytes)[0];
-            } else {
-                value = values[dataIndex++];
-            }
-            return { name: input.name, value };
-        });
         let params = args.reduce((agr, arg) => {
             agr[arg.name] = arg.value;
             return agr;
@@ -249,6 +292,73 @@ export namespace $abi {
             arguments: args,
             params: params,
         };
+    }
+
+    function getLogInputs(log: TEth.Log, abi: TAbiItem, tolerant: boolean): TAbiInput[] {
+        const inputs = abi.inputs ?? [];
+        const count = log.topics.length - (abi.anonymous ? 0 : 1);
+        const declared = inputs.filter(input => input.indexed === true).length;
+        $require.True(count >= 0, 'Missing event signature topic');
+        if (count === declared) {
+            return inputs;
+        }
+        $require.True(tolerant, 'Event topic count does not match declared indexed layout');
+        if (inputs.every(input => input.indexed == null)) {
+            $require.True(count <= inputs.length, 'More event topics than ABI inputs');
+            return inputs.map((input, i) => ({ ...input, indexed: i < count }));
+        }
+        $require.True(count < declared, 'More event topics than indexed ABI inputs');
+        let index = 0;
+        return inputs.map(input => ({
+            ...input,
+            indexed: input.indexed === true && index++ < count,
+        }));
+    }
+
+    function decodeLogArguments(log: TEth.Log, abi: TAbiItem, inputs: TAbiInput[]): ITxLogItem['arguments'] {
+        $require.True(log.topics.every(topic => /^0x[\da-f]{64}$/i.test(topic)), 'Invalid event topic');
+        const dataInputs = inputs.filter(input => input.indexed !== true);
+        const values = decodeLogValues(dataInputs, log.data);
+        let topicIndex = abi.anonymous ? 0 : 1;
+        let dataIndex = 0;
+        return inputs.map(input => {
+            let value;
+            const indexed = input.indexed === true;
+            if (indexed) {
+                const bytes = log.topics[topicIndex++];
+                const isHash = input.type === 'string' || input.type === 'bytes'
+                    || input.type.includes('[') || input.type.startsWith('tuple');
+                value = isHash ? bytes : decodeLogValues([input], bytes)[0];
+            } else {
+                value = values[dataIndex++];
+            }
+            return { name: input.name, value, indexed };
+        });
+    }
+
+    function decodeLogValues(inputs: TAbiInput[], bytes: string): any[] {
+        $require.True(typeof bytes === 'string' && /^0x(?:[\da-f]{64})*$/i.test(bytes), 'Invalid event ABI data');
+        // Validate raw positional values before tuple unwrapping, including unnamed
+        // components. Round-tripping rejects ignored bytes, bad padding and offsets.
+        const coder = AbiCoder.defaultAbiCoder();
+        const values = coder.decode(inputs, bytes);
+        inputs.forEach((input, i) => validateLogValue(ParamType.from(input), values[i]));
+        $require.True(coder.encode(inputs, values).toLowerCase() === bytes.toLowerCase(), 'Non-canonical event ABI data');
+        return $abiCoder.decode(inputs, bytes);
+    }
+
+    function validateLogValue(type: ParamType, value: any): void {
+        if (value instanceof Error) {
+            throw value;
+        }
+        if (type.isArray()) {
+            value.forEach(item => validateLogValue(type.arrayChildren, item));
+        } else if (type.isTuple()) {
+            type.components.forEach((component, i) => validateLogValue(component, value[i]));
+        } else if (type.type === 'address') {
+            // AddressCoder accepts oversized words; round-tripping alone cannot reject them.
+            $require.True(/^0x[\da-f]{40}$/i.test(value), 'Invalid event address');
+        }
     }
 
     function ensureTypes(types: TAbiType | TAbiType[]): TAbiType[] {

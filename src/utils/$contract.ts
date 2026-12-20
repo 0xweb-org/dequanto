@@ -201,7 +201,7 @@ export namespace $contract {
         let knownContractsAddresses = {} as Record<string, IContractMeta>
 
         // functionSelectorHash or eventTopicHash: AbiItem
-        let knownAbiItems = {} as Record<string, TEth.Abi.Item | string>
+        let knownAbiItems = {} as Record<string, (TEth.Abi.Item | string)[]>
 
         export function getFlattened() {
             return alot(knownContracts).mapMany(x => x.abi).toArray();
@@ -221,18 +221,33 @@ export namespace $contract {
             knownContracts.push(contract);
 
             contract.abi?.forEach(item => {
-                knownAbiItems[$abiUtils.getSignature(item)] = item;
+                registerAbiInner($abiUtils.getSignature(item), item);
             });
         }
-        export function registerABIs(mix: Record<string, string | TEth.Abi.Item> | TEth.Abi.Item[]) {
+        export function registerABIs(mix: Record<string, string | string[] | TEth.Abi.Item | TEth.Abi.Item[]> | TEth.Abi.Item[]) {
             if (Array.isArray(mix)) {
                 mix.forEach(item => {
-                    knownAbiItems[$abiUtils.getSignature(item)] = item;
+                    const sig = $abiUtils.getSignature(item);
+                    registerAbiInner(sig, item);
                 });
                 return;
             }
             for (let sig in mix) {
-                knownAbiItems[sig] = mix[sig];
+                let x = mix[sig];
+                if (Array.isArray(x)) {
+                    let arr = x as (string | TEth.Abi.Item)[];
+                    arr.forEach(abi => registerAbiInner(sig as TEth.Hex, abi));
+                    continue;
+                }
+                let abi = x as (string | TEth.Abi.Item);
+                registerAbiInner(sig as TEth.Hex, abi);
+            }
+        }
+        function registerAbiInner (sig: TEth.Hex, item: TEth.Abi.Item | string) {
+            const arr = (knownAbiItems[sig] ??= []);
+            const has = arr.some(x => equalAbi(x, item));
+            if (!has) {
+                arr.push(item);
             }
         }
         export function has (address: TEth.Address) {
@@ -243,12 +258,32 @@ export namespace $contract {
             return knownContracts.find(x => x.address === address);
         }
 
-        export function getAbiItem(selector: TEth.Hex): TEth.Abi.Item {
-            const item = knownAbiItems[selector];
-            if (typeof item === 'string') {
-                return $abiUtils.parseAbi(item);
+        export function getAbiItem(selector: TEth.Hex): TEth.Abi.Item[] {
+            const arr = knownAbiItems[selector];
+            if (arr == null) {
+                return null;
             }
-            return item;
+            let hasParsed = false;
+            for (let i = 0; i < arr.length; i++) {
+                let item = arr[i];
+                if (typeof item === 'string') {
+                    arr[i] = $abiUtils.parseAbi(item);
+                    hasParsed = true;
+                }
+            }
+            if (hasParsed) {
+                for (let i = 0; i < arr.length; i++) {
+                    let a = arr[i];
+                    for (let j = i + 1; j < arr.length; j++) {
+                        let b = arr[j];
+                        if (equalAbi(a, b)) {
+                            arr.splice(j, 1);
+                            j--;
+                        }
+                    }
+                }
+            }
+            return arr as TEth.Abi.Item[];
         }
 
         export function clear () {
@@ -256,6 +291,49 @@ export namespace $contract {
             knownContractsAddresses = {};
             knownAbiItems = {};
         }
+    }
+
+    function equalAbi (a: string | TEth.Abi.Item, b: string | TEth.Abi.Item) {
+        if (typeof a === 'string') {
+            return a === b;
+        }
+        if (typeof b === 'string') {
+            // new value is serialized
+            return false;
+        }
+        // both are Items
+        if (a.type !== b.type) {
+            return false;
+        }
+        if (a.inputs?.length !== b.inputs?.length) {
+            return false;
+        }
+        if (a.inputs?.length > 0 && !equalInputs(a.inputs, b.inputs)) {
+            return false;
+        }
+        return true;
+    }
+
+    function equalInputs (a: TEth.Abi.Input[], b: TEth.Abi.Input[]) {
+        if (a?.length !== b?.length) {
+            return;
+        }
+        if (a?.length > 0) {
+            for (let i = 0; i < a.length; i++) {
+                let argA = a[i];
+                let argB = b[i];
+                if (argA.type !== argB.type) {
+                    return false;
+                }
+                if (argA.indexed !== argB.indexed) {
+                    return false;
+                }
+                if (argA.components != null && !equalInputs(argA.components, argB.components)) {
+                    return false;
+                }
+            }
+        }
+        return true;
     }
 
     function formatJson(json) {

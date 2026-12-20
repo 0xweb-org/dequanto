@@ -13,6 +13,8 @@ export interface ITxLogItem<TParams = { [name: string]: any }, TEventName = stri
     arguments: {
         name?: string
         value: any
+        /** Effective topic/data layout when decoded by $abi.decodeLog. */
+        indexed?: boolean
     }[]
     params: TParams
 }

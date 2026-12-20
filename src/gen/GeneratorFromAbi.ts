@@ -44,6 +44,7 @@ export class GeneratorFromAbi {
         /** Path to the compiled meta json file (with ABI and Bytecode) */
         artifact?: string
         client?: Web3Client
+        date?: string
     }) {
         let settings = $config.get<IConfigData['settings']['generate']> ('settings.generate');
         let target = opts.target ?? settings?.target ?? 'ts';
@@ -280,7 +281,7 @@ export class GeneratorFromAbi {
             .replace(`/* EVENTS_EXTRACTORS */`, eventsExtractors)
             .replace(`/* EVENTS_FETCHERS */`, eventsFetchers)
             .replace(`$ABI$`, () => JSON.stringify(abiJson))
-            .replace(`$DATE$`, $date.format(new Date(), 'yyyy-MM-dd HH:mm'))
+            .replace(`$DATE$`, opts.date ?? $date.format(new Date(), 'yyyy-MM-dd HH:mm'))
             .replace(`$EXPLORER_URL$`, sourceUri)
             //.replace(`/* $EVENT_INTERFACES$ */`, () => eventInterfaces.join('\n') + '\n\n' + eventInterfacesAll.code + '\n\n')
 
@@ -307,7 +308,7 @@ export class GeneratorFromAbi {
             .replace(`/* EVENTS_EXTRACTORS */`, eventsExtractorsTypings)
             .replace(`/* EVENTS_FETCHERS */`, eventsFetchersTypings)
             .replace(`$ABI$`, () => JSON.stringify(abiJson))
-            .replace(`$DATE$`, $date.format(new Date(), 'yyyy-MM-dd HH:mm'))
+            .replace(`$DATE$`, opts.date ?? $date.format(new Date(), 'yyyy-MM-dd HH:mm'))
             .replace(`$EXPLORER_URL$`, sourceUri)
             //.replace(`/* $EVENT_INTERFACES$ */`, () => eventInterfaces.join('\n') + '\n\n' + eventInterfacesAll.code + '\n\n')
 

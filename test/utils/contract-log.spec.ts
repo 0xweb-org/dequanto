@@ -25,7 +25,13 @@ function fixture(abi: TAbiItem, topics: TEth.Hex[], data: TEth.Hex, values: any[
         topics: [$abiUtils.getTopicSignature(abi), ...topics],
         data,
     } as TEth.Log;
-    let args = abi.inputs.map((input, i) => ({ name: input.name, value: values[i] }));
+    let topicIndex = 0;
+    let inferIndexed = abi.inputs.every(input => input.indexed == null);
+    let args = abi.inputs.map((input, i) => ({
+        name: input.name,
+        value: values[i],
+        indexed: inferIndexed ? i < topics.length : input.indexed === true && topicIndex++ < topics.length,
+    }));
     return {
         abi,
         log,

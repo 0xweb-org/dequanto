@@ -117,14 +117,17 @@ export namespace $abiUtils {
         let types = abi.inputs?.map(serializeMethodSignatureArgumentType) ?? [];
         let signature = `${abi.name}(${types.join(',')})`;
         let hash = $contract.keccak256(signature);
-        return hash.substring(0, 10);
+        return hash.substring(0, 10) as TEth.Hex;
     }
 
-    export function getSignature (item: TAbiItem) {
-        if (item.type === 'event') {
-            return getTopicSignature(item);
+    export function getSignature (mix: string | TAbiItem) {
+         let abi = typeof mix === 'string'
+            ? $abiParser.parseMethod(mix)
+            : mix;
+        if (abi.type === 'event') {
+            return getTopicSignature(abi);
         }
-        return getMethodSignature(item);
+        return getMethodSignature(abi);
     }
 
 

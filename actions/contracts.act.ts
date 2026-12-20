@@ -9,6 +9,7 @@ import { IBlockchainExplorer } from 'dequanto/explorer/IBlockchainExplorer';
 import { BlockchainExplorerFactory } from 'dequanto/explorer/BlockchainExplorerFactory';
 import { $platform } from 'dequanto/utils/$platform';
 import { $abiUtils } from 'dequanto/utils/$abiUtils';
+import { TEth } from 'dequanto/models/TEth';
 
 UAction.create({
 
@@ -49,7 +50,8 @@ UAction.create({
                     },
                     platform: 'eth',
                     output: `./src/prebuilt/openzeppelin/${name}.ts`,
-                    saveSources: false
+                    saveSources: false,
+                    date: '2026-12-17 16:38',
                 });
 
                 await generator.generate();
@@ -75,7 +77,42 @@ UAction.create({
             })
             .toArrayAsync();
 
-        const dict = alot(abis).toDictionary(x => x.sig, x => $abiUtils.serializeAbi(x.item));
+        const dictAbis = alot(abis).groupBy(x => x.sig).toDictionary(
+            x => x.key,
+            x => {
+                let abis = x.values.map(x => x.item);
+                if (abis.length === 1) {
+                    return abis;
+                }
+                // remove duplicates which do not have argument names (full or partial)
+                // "function onERC721Received(address, address, uint256, bytes) returns (bytes4)",
+                // "function onERC721Received(address, address from, uint256 tokenId, bytes) returns (bytes4)",
+                // "function onERC721Received(address operator, address from, uint256 tokenId, bytes data) returns (bytes4)"
+                let hasAllNames = abis.some(hasNamings);
+                if (hasAllNames) {
+                    abis = abis.filter(x => hasNamings(x));
+                }
+                return abis;
+            }
+        );
+        function hasNamings (abi: TEth.Abi.Item) {
+            return abi.inputs?.every(x => Boolean(x.name)) ?? false;
+        }
+
+
+         const dict = alot.fromObject(dictAbis).toDictionary(
+            x => x.key,
+            x => {
+                const abis = x.value;
+                const lines = alot(abis)
+                    .map(x => $abiUtils.serializeAbi(x))
+                    .distinct()
+                    .toArray();
+                return lines.length === 1 ? lines[0] : lines;
+            }
+        );
+
+
         await File.writeAsync(`./data/abis.json`, dict);
     },
     async 'openzeppelin compiled' () {
