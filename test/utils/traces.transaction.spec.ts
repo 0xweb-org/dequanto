@@ -30,6 +30,7 @@ function fixture() {
             ],
         },
         error: null as any,
+        callTracerError: null as any,
     };
     const rpc = {
         async eth_getTransactionByHash(value) {
@@ -38,6 +39,9 @@ function fixture() {
         },
         async request(request) {
             requests.push(request);
+            if (request.params[1].tracer === 'callTracer' && state.callTracerError) {
+                throw state.callTracerError;
+            }
             if (state.error) {
                 throw state.error;
             }
@@ -54,6 +58,151 @@ function fixture() {
 }
 
 UTest.create({
+    async 'auto prefers callTracer and preserves event ordering and decoding'() {
+        for (const tracer of [undefined, 'auto'] as const) {
+            const { client, state, requests } = fixture();
+            const event = $abiUtils.parseAbi('event Number(uint256 value)');
+            const log = (value: number, position: number | string) => ({
+                address, position, topics: [$abiUtils.getMethodHash(event)],
+                data: $abiCoder.encode(['uint256'], [value]),
+            });
+            state.trace = {
+                type: 'CALL', to: address, input, output,
+                logs: [log(1, '0x0'), log(3, 1), log(4, '0x1')],
+                calls: [{ type: 'CALL', to: nested, input, output, logs: [log(2, 0)] }],
+            } as any;
+            const result = await $traces.loadTransaction(client, {
+                hash, tracer, getABI: async () => ({ abi: [...abi, event] }),
+            });
+            const events = result.formatted.split('\n').filter(line => line.includes('event'));
+            deepEq_(events.map(line => line.trim()), [1, 2, 3, 4].map(value => `event Number(value: ${value})`));
+            eq_(result.call.method, 'echo');
+            deepEq_(requests, [{ method: 'debug_traceTransaction', params: [hash, { tracer: 'callTracer', tracerConfig: { withLog: true } }] }]);
+        }
+    },
+    async 'auto falls back only for explicit unsupported tracer errors'() {
+        for (const message of [
+            'Hardhat currently only supports the default tracer, so no tracer parameter should be passed.',
+            'unknown tracer: callTracer',
+            'callTracer is not supported',
+        ]) {
+            const { client, state, requests } = fixture();
+            state.callTracerError = new Error(message);
+            const result = await $traces.loadTransaction(client, { hash, getABI: async () => ({ abi }) });
+            eq_(result.call.return, '43');
+            eq_(requests.length, 2);
+            eq_(requests[0].params[1].tracer, 'callTracer');
+            eq_(requests[1].params[1].disableStack, false);
+        }
+    },
+    async 'explicit callTracer never falls back and auto preserves fallback errors'() {
+        const { client, state, requests } = fixture();
+        state.callTracerError = new Error('Hardhat currently only supports the default tracer');
+        let caught = await $promise.caught($traces.loadTransaction(client, { hash, tracer: 'callTracer' }));
+        eq_(caught.error, state.callTracerError);
+        eq_(requests.length, 1);
+        state.error = new Error('opcode request timed out');
+        caught = await $promise.caught($traces.loadTransaction(client, { hash }));
+        eq_(caught.error, state.error);
+        eq_(requests.length, 3);
+    },
+    async 'auto does not retry malformed successful responses or execution reverts'() {
+        const { client, state, requests } = fixture();
+        const caught = await $promise.caught($traces.loadTransaction(client, { hash }));
+        eq_(caught.error.message.includes('native callTracer frames'), true);
+        eq_(requests.length, 1);
+        state.trace = { type: 'CALL', to: address, input, error: 'execution reverted' } as any;
+        const result = await $traces.loadTransaction(client, { hash, getABI: async () => null });
+        eq_(result.call.failed, true);
+        eq_(requests.length, 2);
+    },
+    async 'callTracer shares ABI decoding, source network lookup and JSON serialization'() {
+        const { client, state, requests } = fixture();
+        state.trace = {
+            type: 'CALL', to: address, input, output,
+            calls: [{ type: 'DELEGATECALL', to: nested, input, output, value: '0x1' }],
+        } as any;
+        const original = $abiProvider.getAbi;
+        const addresses = [];
+        $abiProvider.getAbi = async (target, network) => {
+            eq_(network, 'polygon');
+            addresses.push(target);
+            return { abi };
+        };
+        try {
+            const result = await $traces.loadTransaction(client, { hash, tracer: 'callTracer' });
+            eq_(result.call.method, 'echo');
+            deepEq_(result.call.args, { value: '42' });
+            eq_(result.call.return, '43');
+            eq_(result.call.calls[0].type, 'DELEGATECALL');
+            deepEq_(result.call.calls[0].args, { value: '42' });
+            eq_(result.call.calls[0].return, '43');
+            deepEq_(addresses, [address, nested]);
+            deepEq_(JSON.parse(JSON.stringify(result)), result);
+            eq_(result.formatted.includes('\u001b'), false);
+            eq_(result.formatted.includes(nested), true);
+            eq_(result.formatted.includes('value=1'), true);
+            deepEq_(requests, [{ method: 'debug_traceTransaction', params: [hash, { tracer: 'callTracer', tracerConfig: { withLog: true } }] }]);
+        } finally {
+            $abiProvider.getAbi = original;
+        }
+    },
+    async 'callTracer preserves raw data and independent nested failures'() {
+        const { client, state } = fixture();
+        state.trace = {
+            type: 'CALL', to: address, input, output,
+            calls: [{ type: 'CALL', to: nested, input, output: '0x08c379a0', error: 'execution reverted' }],
+        } as any;
+        const getABI = async () => { throw new Error('Unknown ABI'); };
+        let result = await $traces.loadTransaction(client, { hash, tracer: 'callTracer', getABI });
+        eq_(result.call.failed, false);
+        eq_(result.call.input, input);
+        eq_(result.call.return, output);
+        eq_(result.call.calls[0].failed, true);
+        eq_(result.call.calls[0].error, 'execution reverted');
+        eq_(result.call.calls[0].return, '0x08c379a0');
+        eq_(result.formatted.includes('[FAILED]'), true);
+        state.trace = { type: 'CALL', to: address, input, error: 'out of gas' } as any;
+        result = await $traces.loadTransaction(client, { hash, tracer: 'callTracer', getABI });
+        eq_(result.call.failed, true);
+        eq_(result.call.error, 'out of gas');
+        eq_(result.call.return, null);
+    },
+    async 'callTracer supports creation and does not decode initcode as a function'() {
+        const { client, state } = fixture();
+        state.tx.to = null;
+        state.trace = { type: 'CREATE', to: address, input, output, calls: [
+            { type: 'CREATE2', to: nested, input, output },
+            { type: 'STATICCALL', to: nested, input, output },
+        ] } as any;
+        let lookups = 0;
+        const result = await $traces.loadTransaction(client, {
+            hash, tracer: 'callTracer',
+            async getABI() {
+                lookups++;
+                return { abi };
+            },
+        });
+        eq_(result.call.type, 'CREATE');
+        eq_(result.call.to, address);
+        eq_(result.call.method, null);
+        eq_(result.call.input, input);
+        eq_(result.call.return, output);
+        eq_(result.call.calls[0].method, null);
+        eq_(result.call.calls[1].method, 'echo');
+        eq_(lookups, 1);
+        deepEq_(JSON.parse(JSON.stringify(result)), result);
+    },
+    async 'callTracer rejects opcode responses and preserves transport errors without fallback'() {
+        const { client, state, requests } = fixture();
+        let caught = await $promise.caught($traces.loadTransaction(client, { hash, tracer: 'callTracer' }));
+        eq_(caught.error.message.includes('native callTracer frames'), true);
+        state.error = Object.assign(new Error('invalid parameters'), { code: -32602 });
+        caught = await $promise.caught($traces.loadTransaction(client, { hash, tracer: 'callTracer' }));
+        eq_(caught.error, state.error);
+        eq_(requests.length, 2);
+        eq_(requests.every(x => x.params[1].tracer === 'callTracer'), true);
+    },
     async 'decodes mined and nested calls using the source network'() {
         const { client, requests } = fixture();
         const original = $abiProvider.getAbi;
@@ -64,7 +213,7 @@ UTest.create({
             return { abi };
         };
         try {
-            const result = await $traces.loadTransaction(client, { hash });
+            const result = await $traces.loadTransaction(client, { hash, tracer: 'opcode' });
             eq_(result.call.method, 'echo');
             deepEq_(result.call.args, { value: '42' });
             eq_(result.call.return, '43');
@@ -83,26 +232,26 @@ UTest.create({
     async 'honors custom ABI lookup and keeps load behavior'() {
         const { client, state } = fixture();
         const getABI = async () => ({ abi });
-        const mined = await $traces.loadTransaction(client, { hash, getABI });
+        const mined = await $traces.loadTransaction(client, { hash, getABI, tracer: 'opcode' });
         const existing = await $traces.load(client, { tx: state.tx as any, traces: { ...state.trace, returnValue: output } as any, getABI });
         deepEq_(mined, existing);
     },
     async 'retains unknown ABI raw bytes, reverts, and creation'() {
         const { client, state } = fixture();
         const getABI = async () => { throw new Error('Unknown ABI'); };
-        let result = await $traces.loadTransaction(client, { hash, getABI });
+        let result = await $traces.loadTransaction(client, { hash, getABI, tracer: 'opcode' });
         eq_(result.call.input, input);
         eq_(result.call.return, output);
         eq_(result.call.abi, null);
         state.trace.failed = true;
         state.trace.returnValue = '08c379a0';
-        result = await $traces.loadTransaction(client, { hash, getABI });
+        result = await $traces.loadTransaction(client, { hash, getABI, tracer: 'opcode' });
         eq_(result.call.failed, true);
         eq_(result.call.return, '0x08c379a0');
         eq_(result.formatted.includes('[FAILED]'), true);
         state.tx.to = null;
         state.trace.failed = false;
-        result = await $traces.loadTransaction(client, { hash, getABI });
+        result = await $traces.loadTransaction(client, { hash, getABI, tracer: 'opcode' });
         eq_(result.call.type, 'CREATE');
         eq_(result.call.to, null);
         eq_(result.call.input, input);
@@ -123,6 +272,7 @@ UTest.create({
             ['missing trie node 0x1234', -32000, 'Historical state'],
             ['execution timeout', -32000, null],
             ['invalid parameters', -32602, null],
+            ['invalid tracerConfig: withLog', -32602, null],
             ['connection reset', 'ECONNRESET', null],
         ]) {
             const { client, state, requests } = fixture();
@@ -141,7 +291,7 @@ UTest.create({
         for (const trace of [{ type: 'CALL' }, { structLogs: [{ op: 'STOP', depth: 1 }] }]) {
             const { client, state } = fixture();
             state.trace = trace as any;
-            const { error } = await $promise.caught($traces.loadTransaction(client, { hash }));
+            const { error } = await $promise.caught($traces.loadTransaction(client, { hash, tracer: 'opcode' }));
             eq_(error.message.includes('debug_traceTransaction'), true);
         }
     },

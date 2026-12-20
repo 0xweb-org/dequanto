@@ -16,8 +16,11 @@ export class ClientDebugMethods {
 
     }
 
-    getTransactionTrace (hash: string) {
-        return this.requestTransactionTrace(hash, { tracer: 'callTracer' });
+    getTransactionTrace (hash: string, config?: { withLog?: boolean }): Promise<TClientCallTrace> {
+        return this.requestTransactionTrace(hash, {
+            tracer: 'callTracer',
+            ...(config != null ? { tracerConfig: config } : {}),
+        });
     }
 
     /** Opcode logs with stack and memory enabled for nested call decoding. */
@@ -122,6 +125,28 @@ export class ClientDebugMethods {
     }
 }
 
+
+/** Native callTracer response. Logs are omitted unless explicitly requested. */
+export type TClientCallTrace = {
+    type: 'CALL' | 'STATICCALL' | 'DELEGATECALL' | 'CALLCODE' | 'CREATE' | 'CREATE2' | 'SELFDESTRUCT'
+    from?: TEth.Address
+    to?: TEth.Address
+    value?: TEth.Hex
+    gas?: TEth.Hex
+    gasUsed?: TEth.Hex
+    input?: TEth.Hex
+    output?: TEth.Hex
+    error?: string
+    revertReason?: string
+    calls?: TClientCallTrace[]
+    logs?: {
+        address: TEth.Address
+        topics: TEth.Hex[]
+        data: TEth.Hex
+        /** Number of completed sibling subcalls before this event. */
+        position?: number | TEth.Hex
+    }[]
+};
 
 export type TClientDebugTraces = {
     failed?: boolean

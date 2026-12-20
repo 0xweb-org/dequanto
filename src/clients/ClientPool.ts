@@ -516,7 +516,9 @@ export class ClientPool {
             clients = clients.filter(x => x.config.url?.startsWith('http') || x.config.url == null);
         }
         if (opts?.node?.traceable === true) {
+            let urls = clients.map(x => x.config?.options?.url);
             clients = clients.filter(x => x.config.traceable === true);
+            $require.gt(clients.length, 0, `No endpoints are configured for tracing. Set "traceable: true" on an endpoint that supports debug tracing. Checked endpoints: ${urls.join('; ')}`)
         }
         if (opts?.node?.url != null) {
             clients = clients.filter(x => x.config.url === opts.node.url);

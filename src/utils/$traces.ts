@@ -1,6 +1,6 @@
 import alot from 'alot';
 import { $abiCoder } from 'dequanto/abi/$abiCoder';
-import { TClientDebugTraces } from 'dequanto/clients/debug/ClientDebugMethods';
+import { TClientDebugTraces, TClientCallTrace } from 'dequanto/clients/debug/ClientDebugMethods';
 import { TEth } from 'dequanto/models/TEth';
 import { $abiUtils } from './$abiUtils';
 import { $bigint } from './$bigint';
@@ -42,6 +42,7 @@ export namespace $traces {
         children: TTraceFrame[]
         events: TTraceEvent[]
         failed?: boolean
+        error?: string
         exitOp?: string
         label?: string
     };
@@ -50,13 +51,14 @@ export namespace $traces {
     const FAILURE_OPS = new Set([ 'REVERT', 'INVALID' ]);
 
     export type TCall = {
-        type: 'CALL' | 'STATICCALL' | 'DELEGATECALL' | 'CALLCODE' | 'CREATE' | 'CREATE2'
+        type: TClientCallTrace['type']
         to: TEth.Address | null
         method: string | null
         args: Record<string, any> | null
         return: any
         abi: TEth.Abi.Item | null
         failed: boolean
+        error?: string
         calls: TCall[]
         input: TEth.Hex | null
     };
@@ -77,7 +79,11 @@ export namespace $traces {
 
     export type TLoadTransactionParams = Omit<TTraceParams, 'tx' | 'traces' | 'getABI'>
         & Partial<Pick<TTraceParams, 'getABI'>>
-        & { hash: TEth.Hex };
+        & {
+            hash: TEth.Hex
+            /** Defaults to auto: callTracer with event logs, then opcode logs only if the tracer is unsupported. Explicit modes never fall back. */
+            tracer?: 'auto' | 'opcode' | 'callTracer'
+        };
 
     /**
      * Decodes the original execution of a mined transaction on the source network.
@@ -85,6 +91,10 @@ export namespace $traces {
      * and available historical state; never replays through traceCall. Execution
      * reverts are returned as failed call trees. Formatting defaults to full
      * addresses without color; getABI overrides lookup on client.network.
+     * Auto prefers callTracer with logs and retries using opcode logs only for an
+     * explicit unsupported-tracer error. Explicit tracer modes never fall back.
+     * Native logs reflect provider output (reverted logs may be omitted); without
+     * log positions, events are rendered after that frame's subcalls.
      */
     export async function loadTransaction(client: Web3Client, params: TLoadTransactionParams): Promise<TTraceResult> {
         const tx = await client.getTransaction(params.hash);
@@ -95,8 +105,22 @@ export namespace $traces {
             throw new Error(`Transaction ${params.hash} is pending; a mined transaction is required`);
         }
         let traces: TClientDebugTraces;
+        let callTrace: TClientCallTrace;
+        let tracer = params.tracer ?? 'auto';
         try {
-            traces = await client.debug.getTransactionOpcodeTrace(params.hash);
+            if (tracer !== 'opcode') {
+                try {
+                    callTrace = await client.debug.getTransactionTrace(params.hash, { withLog: true });
+                } catch (error) {
+                    if (tracer !== 'auto' || !isUnsupportedCallTracer(error)) {
+                        throw error;
+                    }
+                    tracer = 'opcode';
+                }
+            }
+            if (tracer === 'opcode') {
+                traces = await client.debug.getTransactionOpcodeTrace(params.hash);
+            }
         } catch (error) {
             const message = error?.message ?? String(error);
             if (error?.code === -32601 || /method .*not (found|supported|available)|unsupported.*trac|tracing.*not supported/i.test(message)) {
@@ -106,6 +130,17 @@ export namespace $traces {
                 throw Object.assign(new Error(`Historical state is unavailable for transaction ${params.hash}: ${message}`), { cause: error });
             }
             throw error;
+        }
+        if (tracer !== 'opcode') {
+            const frames = getCallTracerFrames(callTrace);
+            return serialize({
+                ...params,
+                tx,
+                traces: { failed: frames[0].failed, returnValue: frames[0].output },
+                color: params.color ?? false,
+                shortAddress: params.shortAddress ?? false,
+                getABI: params.getABI ?? (address => $abiProvider.getAbi(address, client.network)),
+            }, frames);
         }
         if (!Array.isArray(traces?.structLogs)) {
             throw new Error('debug_traceTransaction must return opcode structLogs, not callTracer output');
@@ -121,6 +156,11 @@ export namespace $traces {
                 returnValue: traces.returnValue == null ? undefined : $hex.ensure(traces.returnValue),
             },
         });
+    }
+
+    function isUnsupportedCallTracer(error: { message?: string }): boolean {
+        const message = error?.message ?? '';
+        return /only supports the default tracer|(?:unknown|unsupported|unrecognized|not supported)\s+(?:built-in\s+)?tracer\s*[:=]?\s*["']?callTracer\b|\bcallTracer\b["']?\s+(?:tracer\s+)?(?:is\s+)?(?:not supported|unsupported|not available|not found)|(?:custom|named) tracers? (?:are |is )?not supported/i.test(message);
     }
 
     export async function load (
@@ -151,6 +191,7 @@ export namespace $traces {
             return: getCallReturn(frame, abi),
             abi,
             failed: frame.failed === true,
+            ...(frame.error != null ? { error: frame.error } : {}),
             calls: [],
             input: frame.input,
         };
@@ -227,8 +268,7 @@ export namespace $traces {
     }
 
     /** Builds both representations from the same frames and ABI cache. */
-    async function serialize(params: TTraceParams): Promise<TTraceResult> {
-        const frames = getFrames(params);
+    async function serialize(params: TTraceParams, frames = getFrames(params)): Promise<TTraceResult> {
         const abiCache = new Map<string, Promise<TAbiMeta | null>>();
 
         const entryAbiMeta = params.tx.to != null
@@ -237,7 +277,7 @@ export namespace $traces {
         const entryAbiItem = getFunctionAbiItem(entryAbiMeta, getSelector(params.tx));
 
         const calls = await Promise.all(frames.map(async frame => {
-            let abiMeta = frame.to != null
+            let abiMeta = frame.to != null && frame.callOp !== 'CREATE' && frame.callOp !== 'CREATE2'
                 ? await getAbiMeta(frame.to)
                 : null;
             let abiItem = getFunctionAbiItem(abiMeta, frame.selector);
@@ -305,6 +345,57 @@ export namespace $traces {
                 }
                 out.push(`${indent}${entry.event.label}`);
             }
+        }
+    }
+
+    /** Adapts native call frames; ABI decoding and rendering remain shared. */
+    function getCallTracerFrames(trace: TClientCallTrace): TTraceFrame[] {
+        const frames: TTraceFrame[] = [];
+        visit(trace, null, 0);
+        return frames;
+
+        function visit(call: TClientCallTrace, parent: TTraceFrame | null, depth: number): TTraceFrame {
+            if (call == null || !['CALL', 'STATICCALL', 'DELEGATECALL', 'CALLCODE', 'CREATE', 'CREATE2', 'SELFDESTRUCT'].includes(call.type)
+                || (call.calls != null && !Array.isArray(call.calls))
+                || (call.logs != null && !Array.isArray(call.logs))) {
+                throw new Error('debug_traceTransaction must return native callTracer frames');
+            }
+            const input = call.input == null ? null : $hex.ensure(call.input);
+            const frame: TTraceFrame = {
+                id: frames.length,
+                parentId: parent?.id ?? null,
+                depth,
+                start: frames.length,
+                end: frames.length,
+                callSite: null,
+                callOp: call.type,
+                to: call.to ?? null,
+                value: call.value == null ? null : BigInt(call.value),
+                input,
+                selector: input != null && input.length >= 10 && call.type !== 'CREATE' && call.type !== 'CREATE2'
+                    ? input.slice(0, 10) as TEth.Hex : null,
+                output: call.output == null ? null : $hex.ensure(call.output),
+                failed: call.error != null,
+                error: call.error,
+                children: [],
+                events: [],
+            };
+            frames.push(frame);
+            frame.children = (call.calls ?? []).map((child, index) => {
+                const childFrame = visit(child, frame, depth + 1);
+                childFrame.start = index * 2 + 1;
+                return childFrame;
+            });
+            frame.events = (call.logs ?? []).map(log => ({
+                // Native positions count preceding subcalls; preserve event array order at ties.
+                // Older providers omit positions, so place those events after the subcalls.
+                index: Number(log.position ?? frame.children.length) * 2,
+                op: `LOG${log.topics.length}`,
+                topics: log.topics,
+                data: log.data,
+            }));
+            frame.end = frames.length - 1;
+            return frame;
         }
     }
 
