@@ -116,6 +116,19 @@ UTest.create({
         const preloaded = await $traces.load(client, { tx: txData, traces, color: false });
         deepEq_(preloaded.call, call);
         eq_(preloaded.formatted, output);
+
+        const { receipt } = await depl.contract.$receipt().fnOne(deployer, 42);
+        const traceClient = provider.client('hardhat', {
+            endpoints: [{ web3: client.options.web3, traceable: true }],
+        });
+        const mined = await $traces.loadTransaction(traceClient, {
+            hash: receipt.transactionHash,
+            async getABI(address) {
+                return $contract.store.getContract(address);
+            },
+        });
+        deepEq_(mined.call, call);
+        eq_(mined.formatted, output);
     },
     async 'should should parse traces in gas estimation'() {
         let code = `

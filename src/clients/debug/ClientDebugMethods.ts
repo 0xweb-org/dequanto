@@ -17,10 +17,23 @@ export class ClientDebugMethods {
     }
 
     getTransactionTrace (hash: string) {
+        return this.requestTransactionTrace(hash, { tracer: 'callTracer' });
+    }
+
+    /** Opcode logs with stack and memory enabled for nested call decoding. */
+    getTransactionOpcodeTrace (hash: string): Promise<TClientDebugTraces> {
+        return this.requestTransactionTrace(hash, {
+            disableStack: false,
+            disableMemory: false,
+            enableMemory: true,
+        });
+    }
+
+    private requestTransactionTrace (hash: string, options: object) {
         return this.client.pool.call(async web3 => {
             return web3.rpc.request({
                 method: 'debug_traceTransaction',
-                params: [ hash, { tracer: 'callTracer' }]
+                params: [ hash, options ]
             });
         }, {
             node: {

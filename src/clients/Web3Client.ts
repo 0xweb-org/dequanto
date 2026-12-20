@@ -313,24 +313,7 @@ export abstract class Web3Client implements IWeb3Client {
         }, { batchRequestCount: hashes.length });
     }
     getTransactionTrace(hash: string) {
-        return this.pool.call(async web3 => {
-            let rpc = web3.rpc;
-
-            if (typeof rpc.fns.traceTransaction !== 'function') {
-                rpc.extend([{
-                    name: 'traceTransaction',
-                    call: 'debug_traceTransaction',
-                }])
-            }
-
-            let result = await rpc.fns.traceTransaction(hash);
-            return result;
-
-        }, {
-            node: {
-                traceable: true
-            }
-        });
+        return this.debug.getTransactionOpcodeTrace(hash);
     }
     getBlock(nr: number | "earliest" | "latest" | "pending" | "safe" | "finalized"): Promise<TEth.Block> {
         return this.pool.call(web3 => {

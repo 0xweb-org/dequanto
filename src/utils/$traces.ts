@@ -75,6 +75,54 @@ export namespace $traces {
         formatted: string
     };
 
+    export type TLoadTransactionParams = Omit<TTraceParams, 'tx' | 'traces' | 'getABI'>
+        & Partial<Pick<TTraceParams, 'getABI'>>
+        & { hash: TEth.Hex };
+
+    /**
+     * Decodes the original execution of a mined transaction on the source network.
+     * Requires an endpoint configured with traceable: true, debug_traceTransaction,
+     * and available historical state; never replays through traceCall. Execution
+     * reverts are returned as failed call trees. Formatting defaults to full
+     * addresses without color; getABI overrides lookup on client.network.
+     */
+    export async function loadTransaction(client: Web3Client, params: TLoadTransactionParams): Promise<TTraceResult> {
+        const tx = await client.getTransaction(params.hash);
+        if (tx == null) {
+            throw new Error(`Transaction ${params.hash} was not found`);
+        }
+        if (tx.blockNumber == null) {
+            throw new Error(`Transaction ${params.hash} is pending; a mined transaction is required`);
+        }
+        let traces: TClientDebugTraces;
+        try {
+            traces = await client.debug.getTransactionOpcodeTrace(params.hash);
+        } catch (error) {
+            const message = error?.message ?? String(error);
+            if (error?.code === -32601 || /method .*not (found|supported|available)|unsupported.*trac|tracing.*not supported/i.test(message)) {
+                throw Object.assign(new Error(`Transaction tracing is unsupported (debug_traceTransaction): ${message}`), { cause: error });
+            }
+            if (/missing trie node|historical state|state .*unavailable|required historical state|state is not available|pruned/i.test(message)) {
+                throw Object.assign(new Error(`Historical state is unavailable for transaction ${params.hash}: ${message}`), { cause: error });
+            }
+            throw error;
+        }
+        if (!Array.isArray(traces?.structLogs)) {
+            throw new Error('debug_traceTransaction must return opcode structLogs, not callTracer output');
+        }
+        if (traces.structLogs.some(log => !Array.isArray(log.stack) || !Array.isArray(log.memory))) {
+            throw new Error('debug_traceTransaction opcode logs must include stack and memory');
+        }
+        return load(client, {
+            ...params,
+            tx,
+            traces: {
+                ...traces,
+                returnValue: traces.returnValue == null ? undefined : $hex.ensure(traces.returnValue),
+            },
+        });
+    }
+
     export async function load (
         client: Web3Client,
         params: Omit<TTraceParams, 'traces' | 'getABI'> & Partial<Pick<TTraceParams, 'traces' | 'getABI'>>
