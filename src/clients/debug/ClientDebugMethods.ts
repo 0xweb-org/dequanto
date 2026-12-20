@@ -96,7 +96,7 @@ export class ClientDebugMethods {
     }
 
     private call(method: keyof typeof this.methods, ...args: any[]) {
-        let meta = this.methods[method];
+        let meta = this.methods?.[method];
         if (meta?.call == null) {
             throw new Error(`RPC method for ${method} is not configured in ${this.client.platform}`);
         }
