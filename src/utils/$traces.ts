@@ -39,6 +39,7 @@ export namespace $traces {
         input: TEth.Hex | null
         selector: TEth.Hex | null
         output: TEth.Hex | null
+        gasUsed?: string | null
         children: TTraceFrame[]
         events: TTraceEvent[]
         failed?: boolean
@@ -52,6 +53,14 @@ export namespace $traces {
 
     export type TCall = {
         type: TClientCallTrace['type']
+        /**
+         * Gas consumed, including subcalls, as a JSON-safe decimal string; null when unavailable.
+         * Native traces preserve the provider's gasUsed. Opcode roots prefer the provider's
+         * transaction gas total (including intrinsic gas and its refund accounting); otherwise
+         * opcode frames use execution gas before refunds. Creation frames require a provider
+         * total because opcode logs do not include code-deposit costs.
+         */
+        gasUsed: string | null
         to: TEth.Address | null
         method: string | null
         args: Record<string, any> | null
@@ -185,6 +194,7 @@ export namespace $traces {
     function createCall(frame: TTraceFrame, abi: TEth.Abi.Item | null): TCall {
         return {
             type: frame.callOp as TCall['type'],
+            gasUsed: frame.gasUsed ?? null,
             to: frame.to,
             method: abi != null && 'name' in abi ? abi.name : frame.selector,
             args: getCallArgs(frame, abi),
@@ -260,6 +270,11 @@ export namespace $traces {
         root.selector = getSelector(params.tx);
         root.output = params.traces.returnValue ?? root.output;
         root.failed = params.traces.failed;
+        if (params.traces.gas != null) {
+            root.gasUsed = BigInt(params.traces.gas).toString();
+        } else if (root.callOp === 'CREATE') {
+            root.gasUsed = null;
+        }
         return frames;
     }
 
@@ -375,6 +390,7 @@ export namespace $traces {
                 selector: input != null && input.length >= 10 && call.type !== 'CREATE' && call.type !== 'CREATE2'
                     ? input.slice(0, 10) as TEth.Hex : null,
                 output: call.output == null ? null : $hex.ensure(call.output),
+                gasUsed: call.gasUsed == null ? null : BigInt(call.gasUsed).toString(),
                 failed: call.error != null,
                 error: call.error,
                 children: [],
@@ -475,6 +491,21 @@ export namespace $traces {
             frame.exitOp = endLog?.op;
             frame.failed = FAILURE_OPS.has(frame.exitOp);
             frame.output = getOutputMeta(endLog);
+            const startLog = logs[frame.start];
+            // Gas remaining at entry/exit includes descendant consumption without summing
+            // CALL gasCost, which can include forwarded gas that the callee returns unused.
+            if (startLog.gas != null && endLog?.depth === frame.depth
+                && frame.callOp !== 'CREATE' && frame.callOp !== 'CREATE2') {
+                if (endLog.error || endLog.op === 'INVALID') {
+                    frame.gasUsed = BigInt(startLog.gas).toString();
+                } else if (['STOP', 'RETURN', 'REVERT', 'SELFDESTRUCT'].includes(endLog.op)
+                    && endLog.gas != null && endLog.gasCost != null) {
+                    const used = BigInt(startLog.gas) - BigInt(endLog.gas) + BigInt(endLog.gasCost);
+                    if (used >= 0n && used <= BigInt(startLog.gas)) {
+                        frame.gasUsed = used.toString();
+                    }
+                }
+            }
         }
 
         return frames;

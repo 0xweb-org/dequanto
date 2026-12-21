@@ -149,12 +149,15 @@ export type TClientCallTrace = {
 };
 
 export type TClientDebugTraces = {
+    /** Provider-reported total transaction gas used. */
+    gas?: number
     failed?: boolean
     returnValue?: TEth.Hex
     structLogs?: {
         depth: number
         gas: number
         gasCost: number
+        error?: string
         op: string
         pc: number
         memory?: string[]

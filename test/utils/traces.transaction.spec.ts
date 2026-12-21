@@ -58,6 +58,64 @@ function fixture() {
 }
 
 UTest.create({
+    async 'serializes native gas usage including zero, failures and large values'() {
+        const { client, state } = fixture();
+        state.trace = {
+            type: 'CALL', to: address, gasUsed: '0x20000000000001',
+            calls: [
+                { type: 'CALL', gasUsed: '0x0' },
+                { type: 'CALL', gasUsed: '0x5208', error: 'execution reverted' },
+                { type: 'CREATE', gasUsed: '0xc350' },
+                { type: 'STATICCALL' },
+            ],
+        } as any;
+        const result = await $traces.loadTransaction(client, { hash, getABI: async () => null });
+        eq_(result.call.gasUsed, '9007199254740993');
+        deepEq_(result.call.calls.map(call => call.gasUsed), ['0', '21000', '50000', null]);
+        deepEq_(JSON.parse(JSON.stringify(result)), result);
+    },
+    async 'opcode gas includes descendants and terminal cost without counting forwarded gas twice'() {
+        const { client, state } = fixture();
+        const log = (depth: number, op: string, gas: number, gasCost: number) => ({
+            depth, op, gas, gasCost, stack: [], memory: [],
+        });
+        state.trace = {
+            gas: 25_000,
+            structLogs: [
+                log(1, 'CALL', 100_000, 80_000),
+                log(2, 'CALL', 70_000, 60_000),
+                log(3, 'REVERT', 50_000, 7),
+                log(2, 'RETURN', 69_000, 3),
+                log(1, 'STOP', 98_000, 0),
+            ],
+        } as any;
+        const params = { hash, tracer: 'opcode' as const, getABI: async () => null };
+        let result = await $traces.loadTransaction(client, params);
+        eq_(result.call.gasUsed, '25000');
+        eq_(result.call.calls[0].gasUsed, '1003');
+        eq_(result.call.calls[0].calls[0].gasUsed, '7');
+        delete (state.trace as any).gas;
+        result = await $traces.loadTransaction(client, params);
+        eq_(result.call.gasUsed, '2000');
+        for (const end of [log(2, 'INVALID', 69_000, 0), { ...log(2, 'SSTORE', 69_000, 80_000), error: 'out of gas' }]) {
+            state.trace.structLogs = [log(1, 'CALL', 100_000, 80_000), end, log(1, 'STOP', 20_000, 0)] as any;
+            result = await $traces.loadTransaction(client, params);
+            eq_(result.call.calls[0].gasUsed, '69000');
+        }
+        state.trace.structLogs = [log(1, 'CREATE', 100_000, 80_000), log(2, 'RETURN', 70_000, 0), log(1, 'STOP', 20_000, 0)] as any;
+        result = await $traces.loadTransaction(client, params);
+        eq_(result.call.calls[0].gasUsed, null);
+    },
+    async 'missing opcode gas remains unknown and zero remains zero'() {
+        const { client, state } = fixture();
+        const params = { hash, tracer: 'opcode' as const, getABI: async () => null };
+        let result = await $traces.loadTransaction(client, params);
+        eq_(result.call.gasUsed, null);
+        eq_(result.call.calls[0].gasUsed, null);
+        state.trace.structLogs = [{ depth: 1, op: 'STOP', gas: 10, gasCost: 0, stack: [], memory: [] }] as any;
+        result = await $traces.loadTransaction(client, params);
+        eq_(result.call.gasUsed, '0');
+    },
     async 'auto prefers callTracer and preserves event ordering and decoding'() {
         for (const tracer of [undefined, 'auto'] as const) {
             const { client, state, requests } = fixture();
