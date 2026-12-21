@@ -82,8 +82,26 @@ UTest.create({
         };
         const data = $abi.encodeCall(named, [42n]);
         for (const decode of [$abi.decodeCall, $contract.parseInputData]) {
-            deepEq_(decode(data, [named]), { method: 'setValue', params: { value: 42n } });
-            deepEq_(decode(data, [positional]), { method: 'setValue', params: [42n] });
+            deepEq_(decode(data, [named]), {
+                method: 'setValue',
+                params: { value: 42n },
+                args: [
+                    {
+                        name: 'value',
+                        value: 42n
+                    }
+                ]
+            });
+            deepEq_(decode(data, [positional]), {
+                method: 'setValue',
+                params: [42n],
+                args: [
+                    {
+                        name: null,
+                        value: 42n
+                    }
+                ]
+            });
             eq_(decode('0x', [named]) === null, true);
             eq_(decode(data, []) === null, true);
             eq_(decode('0x12345678', [named]) === null, true);
