@@ -82,7 +82,10 @@ UTest.create({
         deepEq_(call.args, { foo: '42' });
         eq_(call.return, '47');
         eq_(call.failed, false);
-        eq_(call.calls.length, 1);
+        eq_(call.calls.length, 2);
+        eq_(call.calls[1].type, 'EVENT');
+        eq_(call.calls[1].method, 'MyNumber');
+        deepEq_(call.calls[1].args, { val: '43' });
         eq_(call.calls[0].method, 'echo');
         deepEq_(call.calls[0].args, { val: '42', flag: true, name: 'lorem' });
         deepEq_(call.calls[0].return, { val: '43', flag: true });

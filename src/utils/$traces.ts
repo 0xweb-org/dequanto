@@ -1,4 +1,5 @@
 import alot from 'alot';
+import { $abi } from 'dequanto/abi/$abi';
 import { $abiCoder } from 'dequanto/abi/$abiCoder';
 import { TClientDebugTraces, TClientCallTrace } from 'dequanto/clients/debug/ClientDebugMethods';
 import { TEth } from 'dequanto/models/TEth';
@@ -19,6 +20,8 @@ export namespace $traces {
         abi: TEth.Abi.Item[]
     };
     type TTraceEvent = {
+        address?: TEth.Address
+        call?: TCall
         index: number
         op: string
         topics: TEth.Hex[]
@@ -51,8 +54,17 @@ export namespace $traces {
     const CALL_OPS = new Set([ 'CALL', 'STATICCALL', 'DELEGATECALL', 'CALLCODE' ]);
     const FAILURE_OPS = new Set([ 'REVERT', 'INVALID' ]);
 
+    /**
+     * EVENT leaves use method for the event name (or raw topic/opcode), to for the
+     * emitter, and args for decoded values. input mirrors data; return and gasUsed
+     * are null. Their failed flag is false: inspect ancestor calls for rollback.
+     * Opcode events may belong to reverted execution; native providers may omit them.
+     */
     export type TCall = {
-        type: TClientCallTrace['type']
+        type: TClientCallTrace['type'] | 'EVENT'
+        /** Raw log payload, present on EVENT entries even when ABI decoding is unavailable. */
+        topics?: TEth.Hex[]
+        data?: TEth.Hex
         /**
          * Gas consumed, including subcalls, as a JSON-safe decimal string; null when unavailable.
          * Native traces preserve the provider's gasUsed. Opcode roots prefer the provider's
@@ -68,6 +80,7 @@ export namespace $traces {
         abi: TEth.Abi.Item | null
         failed: boolean
         error?: string
+        /** Subcalls and EVENT leaves in execution order; missing native log positions sort after subcalls. */
         calls: TCall[]
         input: TEth.Hex | null
     };
@@ -302,12 +315,20 @@ export namespace $traces {
             }
             for (let event of frame.events) {
                 event.label = formatEventLabel(event, abiMeta, params);
+                let context = frame;
+                while (context.parentId != null && ['DELEGATECALL', 'CALLCODE'].includes(context.callOp)) {
+                    context = frames[context.parentId];
+                }
+                event.call = createEvent(event, abiMeta, event.address ?? context.to);
             }
             return createCall(frame, abiItem);
         }));
 
         for (let frame of frames) {
-            calls[frame.id].calls = frame.children.map(child => calls[child.id]);
+            calls[frame.id].calls = [
+                ...frame.children.map(child => ({ index: child.start, call: calls[child.id] })),
+                ...frame.events.map(event => ({ index: event.index, call: event.call })),
+            ].sort((a, b) => a.index - b.index).map(entry => entry.call);
             if (frame.id !== 0) {
                 frame.label ??= formatFrameLabel(frame, null, null, params);
             }
@@ -403,6 +424,7 @@ export namespace $traces {
                 return childFrame;
             });
             frame.events = (call.logs ?? []).map(log => ({
+                address: log.address,
                 // Native positions count preceding subcalls; preserve event array order at ties.
                 // Older providers omit positions, so place those events after the subcalls.
                 index: Number(log.position ?? frame.children.length) * 2,
@@ -435,6 +457,10 @@ export namespace $traces {
 
         let frames = [ root ];
         let open = [ root ];
+        const firstEvent = getEventMeta(logs[0], 0);
+        if (firstEvent != null) {
+            root.events.push(firstEvent);
+        }
 
         for (let i = 1; i < logs.length; i++) {
             let prev = logs[i - 1];
@@ -665,6 +691,40 @@ export namespace $traces {
         }
 
         return suffix ? `${head} ${suffix}` : head;
+    }
+
+    function createEvent(event: TTraceEvent, meta: TAbiMeta | null, address: TEth.Address | null): TCall {
+        let abi: TEth.Abi.Item = null;
+        let args: Record<string, any> = null;
+        const log = { address, topics: event.topics, data: event.data } as TEth.Log;
+        try {
+            abi = $abi.findAbiForLog(log, meta?.abi ?? []);
+            if (abi == null) {
+                const anonymous = (meta?.abi ?? []).filter(item => item.type === 'event' && item.anonymous === true);
+                const candidates = anonymous.filter(item => {
+                    try {
+                        $abi.decodeLog(log, item);
+                        return true;
+                    } catch {
+                        return false;
+                    }
+                });
+                if (candidates.length === 1) {
+                    abi = candidates[0];
+                }
+            }
+            if (abi != null) {
+                const decoded = $abi.decodeLog(log, abi);
+                args = Object.fromEntries(decoded.arguments.map((arg, i) => [arg.name?.trim() || `arg${i}`, toJsonValue(arg.value)]));
+            }
+        } catch {
+            // Unknown, ambiguous or malformed logs retain their raw payload.
+        }
+        return {
+            type: 'EVENT', to: address, method: abi?.name ?? event.topics[0] ?? event.op,
+            args, abi, topics: event.topics, data: event.data, input: event.data,
+            gasUsed: null, return: null, failed: false, calls: [],
+        };
     }
 
     function formatEventLabel(event: TTraceEvent, abiMeta: TAbiMeta | null | undefined, params: {

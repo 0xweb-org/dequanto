@@ -135,7 +135,39 @@ UTest.create({
             const events = result.formatted.split('\n').filter(line => line.includes('event'));
             deepEq_(events.map(line => line.trim()), [1, 2, 3, 4].map(value => `event Number(value: ${value})`));
             eq_(result.call.method, 'echo');
+            deepEq_(result.call.calls.map(entry => entry.type), ['EVENT', 'CALL', 'EVENT', 'EVENT']);
+            deepEq_(result.call.calls.filter(entry => entry.type === 'EVENT').map(entry => entry.args), [{ value: '1' }, { value: '3' }, { value: '4' }]);
+            deepEq_(result.call.calls[1].calls[0].args, { value: '2' });
+            eq_(result.call.calls[1].calls[0].to, address);
+            deepEq_(JSON.parse(JSON.stringify(result.call)), result.call);
             deepEq_(requests, [{ method: 'debug_traceTransaction', params: [hash, { tracer: 'callTracer', tracerConfig: { withLog: true } }] }]);
+        }
+    },
+    async 'opcode events preserve raw payload and delegatecall emitter context'() {
+        const { client, state } = fixture();
+        const event = $abiUtils.parseAbi('event Number(uint256 indexed value)');
+        const topic = $abiUtils.getTopicSignature(event);
+        const log = (depth: number) => ({ depth, op: 'LOG2', stack: [word(42), topic.slice(2), word(0), word(0)], memory: [] });
+        state.trace.structLogs = [
+            log(1),
+            { depth: 1, op: 'DELEGATECALL', stack: [word(0), word(0), word(0), word(0), word(2), word(100_000)], memory: [] },
+            log(2),
+            { depth: 2, op: 'STOP', stack: [], memory: [] },
+            { depth: 1, op: 'STOP', stack: [], memory: [] },
+        ];
+        for (const known of [true, false]) {
+            const result = await $traces.loadTransaction(client, {
+                hash, tracer: 'opcode', getABI: async () => known ? { abi: [event] } : null,
+            });
+            deepEq_(result.call.calls.map(entry => entry.type), ['EVENT', 'DELEGATECALL']);
+            for (const entry of [result.call.calls[0], result.call.calls[1].calls[0]]) {
+                eq_(entry.type, 'EVENT');
+                eq_(entry.to, address);
+                deepEq_(entry.args, known ? { value: '42' } : null);
+                deepEq_(entry.topics, [topic, `0x${word(42)}`]);
+                eq_(entry.data, '0x');
+                deepEq_(entry.calls, []);
+            }
         }
     },
     async 'auto falls back only for explicit unsupported tracer errors'() {
