@@ -23,14 +23,24 @@ import { RpcContract, TRpcContractCall } from 'dequanto/rpc/RpcContract';
 import { WClient } from 'dequanto/clients/ClientPool';
 import { $traces } from 'dequanto/utils/$traces';
 import { $abiProvider } from 'dequanto/utils/$abiProvider';
+import { $date } from 'dequanto/utils/$date';
 
 
+export interface ContractTimelinePoint<TResult = any> {
+    block: { number: number | null, timestamp: number | null }
+    value: TResult | null;
+    error: {
+        message: string;
+        code?: string | number;
+    } | null;
+}
 
 export interface IContractReader {
     forBlock (mix: number | Date | undefined): IContractReader
     forBlockNumber (blockNumber: number | undefined): IContractReader
     forBlockAt (date: Date | undefined): IContractReader
     readAsync<T = any>(address: string, methodAbi: string | TAbiItem, ...params: any[]): Promise<T>
+    readTimelineAsync: ContractReader['readTimelineAsync']
 
 }
 export class ContractReader implements IContractReader {
@@ -145,7 +155,138 @@ export class ContractReader implements IContractReader {
         }
     }
 
-    public async executeBatch <T extends readonly unknown[] | ContractReaderUtils.IContractReadParams[]>(requestArr: T): Promise<
+    /**
+     * Reads historical function values over an inclusive block range. Numeric intervals
+     * are seconds; strings are timespans (e.g. "1h"). Spacing uses blockTimeAvg in
+     * milliseconds, rounded to at least one block. Both endpoints are included once.
+     * Timestamp bounds are Unix seconds and override their corresponding block bounds.
+     * They use BlockDateResolver's approximate date lookup. A starting block or timestamp
+     * is required; the end defaults to the latest block when neither end bound is given.
+     * Ranges requiring more than 240 entries are rejected before batches are submitted.
+     * Timestamps are sampled and interpolated for analytics; values are actual calls
+     * at each selected block. Individual RPC failures yield null values and errors;
+     * transport, decoding and timestamp-loading failures reject the operation.
+     */
+    async readTimelineAsync <TResult = any> (req: {
+        address: TEth.Address
+        from?: TEth.Address
+        methodAbi: string | TAbiItem
+        params: any[]
+        filter: {
+            // Block number
+            fromBlock?: number
+            // Block number (or latest)
+            toBlock?: number
+            /** Unix seconds; overrides fromBlock. */
+            fromTimestamp?: number
+            /** Unix seconds; overrides toBlock. */
+            toTimestamp?: number
+            // seconds or timespan string
+            interval: number | string
+            /** Positive integer; 1 loads exact timestamps. Defaults to automatic sampling. */
+            timestampSampleEvery?: number
+        }
+    }): Promise<ContractTimelinePoint<TResult>[]> {
+        const client = this.client;
+        let abi: TAbiItem;
+        if (typeof req.methodAbi === 'string') {
+            abi = $abiParser.parseMethod(req.methodAbi);
+        } else {
+            abi = req.methodAbi;
+        }
+        const blockDateResolver = new BlockDateResolver(client);
+        const filter = req.filter;
+        for (const timestamp of [filter.fromTimestamp, filter.toTimestamp]) {
+            if (timestamp != null && (!Number.isFinite(timestamp) || timestamp < 0
+                || !Number.isFinite($date.fromUnixTimestamp(timestamp).getTime()))) {
+                throw new Error('Timeline timestamps must be nonnegative finite Unix seconds within the Date range');
+            }
+        }
+        if (filter.fromTimestamp != null && filter.toTimestamp != null && filter.fromTimestamp > filter.toTimestamp) {
+            throw new Error('Timeline requires fromTimestamp <= toTimestamp');
+        }
+        if (filter.timestampSampleEvery != null && (!Number.isSafeInteger(filter.timestampSampleEvery) || filter.timestampSampleEvery < 1)) {
+            throw new Error('timestampSampleEvery must be a positive safe integer');
+        }
+        if (filter.fromBlock == null && filter.fromTimestamp == null) {
+            throw new Error('Timeline requires filter.fromBlock or filter.fromTimestamp');
+        }
+        const from = filter.fromTimestamp != null
+            ? await blockDateResolver.getBlockNumberFor($date.fromUnixTimestamp(filter.fromTimestamp))
+            : filter.fromBlock;
+        const to = filter.toTimestamp != null
+            ? await blockDateResolver.getBlockNumberFor($date.fromUnixTimestamp(filter.toTimestamp))
+            : filter.toBlock ?? await client.getBlockNumberCached();
+        if (!Number.isSafeInteger(from) || from < 0 || !Number.isSafeInteger(to) || to < from) {
+            throw new Error('Timeline requires nonnegative safe integer blocks with fromBlock <= toBlock');
+        }
+        const intervalSec = typeof filter.interval === 'number'
+            ? filter.interval
+            : $date.parseTimespan(filter.interval as string, { get: 's' });
+
+        if (!Number.isFinite(intervalSec) || intervalSec <= 0) {
+            throw new Error('Timeline interval must be a positive finite duration');
+        }
+        if (!Number.isFinite(client.blockTimeAvg) || client.blockTimeAvg <= 0) {
+            throw new Error('blockTimeAvg must be a positive finite duration in milliseconds');
+        }
+        const stepBlocks = Math.max(1, Math.min(Number.MAX_SAFE_INTEGER, Math.round(intervalSec / (client.blockTimeAvg / 1_000))));
+        const entryCount = Math.ceil((to - from) / stepBlocks) + 1;
+        const MAX_ENTRIES = 240;
+        if (entryCount > MAX_ENTRIES) {
+            throw new Error(`Timeline requires ${entryCount} entries; maximum is ${MAX_ENTRIES}. Increase interval or narrow the block range.`);
+        }
+        const timeline: (ContractReaderUtils.IContractReadParams & { blockNumber: number })[] = [];
+        let cursor = from;
+        while (cursor < to) {
+            timeline.push({
+                address: req.address,
+                abi,
+                params: req.params,
+                blockNumber: cursor,
+                from: req.from ?? this.options.from,
+            });
+            cursor += stepBlocks;
+        }
+        timeline.push({
+            address: req.address,
+            abi,
+            params: req.params,
+            blockNumber: to,
+            from: req.from ?? this.options.from,
+        });
+        const [ values, blocks ] = await Promise.all([
+            this.executeBatch(timeline, { allowErrors: true }),
+            blockDateResolver.getTimestamps(timeline.map(x => x.blockNumber), {
+                sampleEvery: filter.timestampSampleEvery ?? Math.max(Math.floor(timeline.length / 10), 1)
+            })
+        ]);
+        return values.map((value, i) => {
+            // RPC batch failures carry an Error and the originating request. A
+            // decoded Solidity struct may legitimately have a field named error.
+            if (value != null && typeof value === 'object' && 'error' in value
+                && value.error instanceof Error && 'request' in value && value.request != null) {
+                const code = 'code' in value.error ? value.error.code : null;
+                return {
+                    value: null,
+                    block: blocks[i],
+                    error: {
+                        message: value.error.message,
+                        ...(typeof code === 'number' || typeof code === 'string' ? { code } : {}),
+                    },
+                };
+            }
+            return {
+                value: value as TResult,
+                block: blocks[i],
+                error: null,
+            }
+        });
+    }
+
+    public async executeBatch <T extends readonly unknown[] | ContractReaderUtils.IContractReadParams[]>(requestArr: T, opts?: {
+        allowErrors?: boolean
+    }): Promise<
         { -readonly [P in keyof T]: ContractReaderUtils.TIContractReadParamsInferred<T[P]>; }
     > {
 
@@ -166,11 +307,12 @@ export class ContractReader implements IContractReader {
                 abi: req.abi,
                 params: req.params,
                 blockNumber: req.blockNumber,
+                from: req.from ?? req.options?.from,
                 options: req.options,
             } as ContractReaderUtils.IContractReadParams;
         }).toArrayAsync();
 
-        let results = await ContractReaderUtils.readAsyncBatch(this.client, inputs);
+        let results = await ContractReaderUtils.readAsyncBatch(this.client, inputs, opts);
         return results as any;
     }
 
@@ -338,6 +480,7 @@ export namespace ContractReaderUtils {
 
     export interface IContractReadParams<TOutput = any> {
         address: TAddress,
+        from?: TAddress
         abi: string | TAbiItem
         params?: any[]
 

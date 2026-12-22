@@ -12,8 +12,6 @@ export class BlockDateResolver {
         polygon: 3_000,
     };
 
-
-
     private _known = [] as IKnownBlock[]
     private _requestedDate: Date;
 
@@ -36,7 +34,6 @@ export class BlockDateResolver {
             date: now,
             avg,
         };
-
 
         this._known.push(topBlock);
         const result = await this.moveNext(date, {
@@ -68,6 +65,49 @@ export class BlockDateResolver {
             block: result.blockNumber,
             timestamp: result.date ? $date.toUnixTimestamp(result.date) : null,
         };
+    }
+
+    /**
+     * Loads Unix timestamps via batch RPC, preserving input order and duplicates.
+     * sampleEvery defaults to 1 (exact reads). Larger values query every Nth distinct
+     * block in ascending order, always including both endpoints. Skipped timestamps
+     * are linearly interpolated by block number between fetched anchors and rounded
+     * to seconds. These estimates are intended for analytics, with no error bound;
+     * skipped blocks are not checked for existence.
+     */
+    async getTimestamps (blocks: number[], opts?: { sampleEvery?: number }): Promise<{ number: number, timestamp: number }[]> {
+        const sampleEvery = opts?.sampleEvery ?? 1;
+        if (!Number.isSafeInteger(sampleEvery) || sampleEvery < 1) {
+            throw new Error('sampleEvery must be a positive safe integer');
+        }
+        if (blocks.length === 0) {
+            return [];
+        }
+        const sorted = [...new Set(blocks)].sort((a, b) => a - b);
+        const anchors = sorted.filter((block, i) => i % sampleEvery === 0 || i === sorted.length - 1);
+        const loaded = await this.client.getBlocks(anchors);
+        const timestamps = new Map<number, number>();
+        anchors.forEach((block, i) => {
+            if (loaded[i] == null) {
+                throw new Error(`Block was not loaded: ${block}`);
+            }
+            timestamps.set(block, Number(loaded[i].timestamp));
+        });
+        let anchorIndex = 0;
+        for (const block of sorted) {
+            if (timestamps.has(block)) {
+                continue;
+            }
+            while (anchors[anchorIndex + 1] < block) {
+                anchorIndex++;
+            }
+            const from = anchors[anchorIndex];
+            const to = anchors[anchorIndex + 1];
+            const start = timestamps.get(from);
+            const end = timestamps.get(to);
+            timestamps.set(block, Math.round(start + (end - start) * (block - from) / (to - from)));
+        }
+        return blocks.map(block => ({ number: block, timestamp: timestamps.get(block) }));
     }
 
     private async moveNext (date: Date, ctx: {
