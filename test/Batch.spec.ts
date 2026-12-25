@@ -46,7 +46,7 @@ UTest.create({
 
         l`Subscribe to pending transactions`
         let subscription = await client.subscribe('pendingTransactions', <any> assert.await(2));
-        eq_(typeof subscription.id, 'number');
+        eq_(['string', 'number'].includes(typeof subscription.id), true);
 
         let builder = new TxDataBuilder(client, acc1, {
             to: acc2.address,

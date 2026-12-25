@@ -92,7 +92,17 @@ export abstract class RpcBase {
 
     protected async subscribe <TReturn = any> (req: TRpc.IRpcAction): Promise<RpcSubscription<TReturn>> {
         let body = this._wrapBody(req);
-        let subscription = await this.requestWithTimeout(this._transport.subscribe<TReturn>(body), req.method);
+        let pending = this._transport.subscribe<TReturn>(body);
+        let subscription: TTransport.Subscription<TReturn>;
+        try {
+            subscription = await rpcRequestWithTimeout(pending, this.requestTimeout, 'RPC subscription');
+        } catch (error) {
+            // Custom transports may acknowledge after the public setup timeout.
+            pending.then(async late => {
+                await late.unsubscribe();
+            }).catch(() => {});
+            throw error;
+        }
 
 
         let mapped = RpcSubscription.createMapping(subscription, this._transport, x => this._deserialize(`${req.method}.${req.params[0]}`, x))

@@ -24,6 +24,7 @@ export class ClientEventsStream<T extends TClientEventsStreamData<any[]> = any> 
     constructor(public address: TAddress, eventAbi: TAbiItem | TAbiItem[], stream?: RpcSubscription<TEth.Log> ) {
         this.abi = Array.isArray(eventAbi) ? eventAbi : [ eventAbi ];
         this.onDataInner = this.onDataInner.bind(this);
+        this.onErrorInner = this.onErrorInner.bind(this);
         this.onConnectedInner = this.onConnectedInner.bind(this);
 
         if (stream != null) {

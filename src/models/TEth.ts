@@ -109,6 +109,8 @@ export namespace TEth {
     }
 
     export interface Log {
+        /** True for a log removed by a chain reorganization. */
+        removed?: boolean
         address: Address
         data: Hex
         topics: Hex[]

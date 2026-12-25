@@ -1,3 +1,4 @@
+import type { RpcSubscriptionStatus } from '../RpcSubscription';
 import type { IWeb3EndpointOptions } from 'dequanto/clients/interfaces/IWeb3EndpointOptions';
 import type { TEth } from 'dequanto/models/TEth';
 import type { ClientOptions } from 'ws'
@@ -33,6 +34,7 @@ export namespace TTransport {
     }
 
     export interface Subscription <T> {
+        onStatus?(callback: (status: RpcSubscriptionStatus) => void): () => void
         id: SubscriptionId
         unsubscribe(cb?: Function): void | Promise<boolean>
         subscribe (cb: (x: T) => void, onError?: (x: Error | any) => void, once?): any

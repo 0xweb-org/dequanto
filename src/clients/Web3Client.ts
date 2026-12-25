@@ -21,7 +21,7 @@ import { $hex } from 'dequanto/utils/$hex';
 import { $bigint } from 'dequanto/utils/$bigint';
 
 import { RpcContract, TRpcContractCall } from 'dequanto/rpc/RpcContract';
-import { RpcLogFilterOptions, RpcSubscription } from 'dequanto/rpc/RpcSubscription';
+import { RpcLogFilterOptions, RpcSubscription, RpcSubscriptionOptions } from 'dequanto/rpc/RpcSubscription';
 import { TEth } from 'dequanto/models/TEth';
 
 import { PromiseEvent } from 'dequanto/class/PromiseEvent';
@@ -197,45 +197,97 @@ export abstract class Web3Client implements IWeb3Client {
         return await this.pool.getNodeURL(options);
     }
 
-    subscribe(
-        type: 'logs',
-        options: RpcLogFilterOptions,
-        callback?: (error: Error, log: TEth.Log) => void
-    ): Promise<RpcSubscription<TEth.Log>>;
-    subscribe(
-        type: 'newHeads' | 'newBlockHeaders' /* web3 compat */,
-        callback?: (error: Error, blockHeader: TEth.Block) => void
-    ): Promise<RpcSubscription<TEth.Block>>;
-    subscribe(
-        type: 'newPendingTransactions' | 'pendingTransactions' /* web3 compat */,
-        callback?: (error: Error, transactionHash: TEth.Hex) => void
-    ): Promise<RpcSubscription<TEth.Hex>>;
+    /**
+     * Resolves after RPC acknowledgement. Logs are raw RPC payloads, including removed logs.
+     * WebSocket reconnect restores filters but does not recover missed logs; consumers must
+     * perform historical catch-up. Each call owns a handle on the shared connection.
+     * Pass { signal } as the final argument to cancel setup or the live subscription.
+     */
+    subscribe(type: 'logs', filter: RpcLogFilterOptions, options?: RpcSubscriptionOptions): Promise<RpcSubscription<TEth.Log>>;
+    subscribe(type: 'logs', filter: RpcLogFilterOptions, callback?: (error: Error, log: TEth.Log) => void, options?: RpcSubscriptionOptions): Promise<RpcSubscription<TEth.Log>>;
+    subscribe(type: 'newHeads' | 'newBlockHeaders', options?: RpcSubscriptionOptions): Promise<RpcSubscription<TEth.Block>>;
+    subscribe(type: 'newHeads' | 'newBlockHeaders', callback?: (error: Error, blockHeader: TEth.Block) => void, options?: RpcSubscriptionOptions): Promise<RpcSubscription<TEth.Block>>;
+    subscribe(type: 'newPendingTransactions' | 'pendingTransactions', options?: RpcSubscriptionOptions): Promise<RpcSubscription<TEth.Hex>>;
+    subscribe(type: 'newPendingTransactions' | 'pendingTransactions', callback?: (error: Error, transactionHash: TEth.Hex) => void, options?: RpcSubscriptionOptions): Promise<RpcSubscription<TEth.Hex>>;
     async subscribe(type, ...params): Promise<RpcSubscription<any>> {
-        let wClient = await this.pool.getWrappedWeb3({ ws: true });
-        await wClient.ensureConnected();
-        switch (type) {
-            case 'newBlockHeaders':
-                type = 'newHeads';
-                break;
-            case 'pendingTransactions':
-                type = 'newPendingTransactions';
-                break;
+        let callback = params.find(x => typeof x === 'function');
+        let options: RpcSubscriptionOptions = params[type === 'logs' ? 1 : 0];
+        if (typeof options === 'function' || options == null) {
+            options = params[type === 'logs' ? 2 : 1];
         }
-
-        let cb: Function;
-        if (typeof params[params.length - 1] === 'function') {
-            cb = params[params.length - 1];
-            params.splice(params.length - 1, 1);
+        let signal = options?.signal;
+        let filter = type === 'logs' ? JSON.parse(JSON.stringify(params[0] ?? {})) : null;
+        if (type === 'newBlockHeaders') {
+            type = 'newHeads';
         }
-
-        let subscription = await wClient.rpc.eth_subscribe(type, ...(params as []));
-        if (cb != null) {
-            subscription.subscribe(
-                (value) => cb(null, value),
-                (error) => cb(error)
-            );
+        if (type === 'pendingTransactions') {
+            type = 'newPendingTransactions';
         }
-        return subscription;
+        return new Promise((resolve, reject) => {
+            let subscription: RpcSubscription<any>;
+            let offStatus: () => void;
+            let aborted = false;
+            const onAbort = () => {
+                aborted = true;
+                signal?.removeEventListener('abort', onAbort);
+                offStatus?.();
+                // The caller can still await unsubscribe() to observe cleanup failures.
+                subscription?.unsubscribe().catch(() => {});
+                let error = new Error('Subscription setup was aborted');
+                error.name = 'AbortError';
+                reject(error);
+            };
+            if (signal?.aborted) {
+                onAbort();
+                return;
+            }
+            signal?.addEventListener('abort', onAbort, { once: true });
+            (async () => {
+                let wClient;
+                try {
+                    wClient = await this.pool.getWrappedWeb3({ ws: true });
+                } catch {
+                    throw new Error('No WebSocket endpoint is available for subscriptions');
+                }
+                if (aborted) {
+                    return;
+                }
+                let connectionError = await wClient.ensureConnected();
+                if (connectionError != null) {
+                    throw new Error('WebSocket subscription connection failed');
+                }
+                if (aborted) {
+                    return;
+                }
+                subscription = type === 'logs'
+                    ? await wClient.rpc.eth_subscribe(type, filter)
+                    : await wClient.rpc.eth_subscribe(type);
+                if (aborted) {
+                    await subscription.unsubscribe();
+                    return;
+                }
+                offStatus = subscription.onStatus(status => {
+                    if (status === 'closed') {
+                        signal?.removeEventListener('abort', onAbort);
+                    }
+                });
+                if (callback != null) {
+                    subscription.subscribe(value => callback(null, value), error => callback(error));
+                }
+                resolve(subscription);
+            })().catch(error => {
+                signal?.removeEventListener('abort', onAbort);
+                // Never expose provider URL credentials or provider-supplied error data.
+                let safeError = new Error(error.code == null
+                    ? (error.message === 'No WebSocket endpoint is available for subscriptions'
+                        ? error.message : 'WebSocket subscription setup failed')
+                    : (error.code === 1006
+                        ? 'WebSocket subscription connection failed or timed out'
+                        : 'RPC rejected eth_subscribe (code ' + error.code + ')'));
+                Object.assign(safeError, { code: error.code });
+                reject(safeError);
+            });
+        });
     }
 
     async readContract(req: TRpcContractCall) {

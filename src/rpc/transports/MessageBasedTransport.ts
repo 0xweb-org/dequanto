@@ -1,138 +1,208 @@
-import memd from 'memd';
 import { getRpcRequestTimeout, RpcRequestTimeoutError, TTransport } from './ITransport';
 import { class_Dfr, class_EventEmitter } from 'atma-utils';
 import { RpcSubscription } from '../RpcSubscription';
 import { RpcError } from '../RpcError';
-import { $require } from 'dequanto/utils/$require';
 import { $rpc } from '../$rpc';
-import { l } from 'dequanto/utils/$logger';
+
+interface SubscriptionEntry {
+    request: TTransport.Request;
+    subscription: RpcSubscription<any>;
+    id: TTransport.SubscriptionId | null;
+}
+
+let lifecycleRequestId = -1;
 
 export abstract class MessageBasedTransport extends class_EventEmitter implements TTransport.Transport {
-
-    protected requests = new Map() as Map<string, {
-        deferred: class_Dfr<TTransport.Response | TTransport.Response[]>
-        timeout: ReturnType<typeof setTimeout>
-    }>;
-    protected subscriptions = new Map() as Map<TTransport.SubscriptionId, {
-        method: string
-        params: any[]
-        subscription: RpcSubscription<any>
-    }>;
-    protected subscriptionCache = new Map() as Map<string, RpcSubscription<any>>;
+    protected requests = new Map<string, {
+        deferred: class_Dfr<TTransport.Response | TTransport.Response[]>;
+        timeout: ReturnType<typeof setTimeout>;
+    }>();
+    private subscriptions = new Map<TTransport.SubscriptionId, SubscriptionEntry>();
+    private activeSubscriptions = new Set<SubscriptionEntry>();
+    private generation = 0;
 
     protected abstract send(message: string): Promise<void>;
+    protected onSubscriptionsChanged() {}
+    protected onSubscriptionTimeout() {}
 
-    constructor (protected optionsBase?: { url, timeout? }) {
+    constructor(protected optionsBase?: { url, timeout? }) {
         super();
-
     }
 
-    request (req: TTransport.Request): Promise<TTransport.Response>
-    request (req: TTransport.Request[]): Promise<TTransport.Response[]>
-    request (req: TTransport.Request | TTransport.Request[])
-    request (req: TTransport.Request | TTransport.Request[]): Promise<TTransport.Response | TTransport.Response[]> {
+    request(req: TTransport.Request): Promise<TTransport.Response>
+    request(req: TTransport.Request[]): Promise<TTransport.Response[]>
+    request(req: TTransport.Request | TTransport.Request[])
+    request(req: TTransport.Request | TTransport.Request[]): Promise<TTransport.Response | TTransport.Response[]> {
         let dfr = new class_Dfr<TTransport.Response>();
-
-        let id = Array.isArray(req)
-            ? req.map(x => x.id).join('-')
-            : String(req.id);
-        this.addRequest(id, dfr);
-
-        this.send(JSON.stringify(req)).catch(error => {
-            this.deleteRequest(id);
-            dfr.resolve($rpc.createConnectionErrorResponse(error, this.optionsBase));
+        let id = Array.isArray(req) ? req.map(x => x.id).join('-') : String(req.id);
+        this.addRequest(id, dfr, !Array.isArray(req) && req.method === 'eth_subscribe');
+        this.send(JSON.stringify(req)).catch(() => {
+            let entry = this.deleteRequest(id);
+            entry?.deferred.resolve($rpc.createConnectionErrorResponse(new Error('WebSocket connection failed')));
         });
-
         return dfr;
     }
 
-    @memd.deco.memoize({
-        keyResolver: subscriptionInternalId
-    })
-    async subscribe<TResult = any>(req: TTransport.Request) {
-        let res = await this.request(req);
-        if ('error' in res) {
-            throw new RpcError(res.error, req);
+    async subscribe<TResult = any>(req: TTransport.Request): Promise<RpcSubscription<TResult>> {
+        // Each acquisition owns one RPC subscription; only the socket is shared.
+        let request = JSON.parse(JSON.stringify(req)) as TTransport.Request;
+        let generation = this.generation;
+        let response = await this.request(request);
+        let id = this.subscriptionId(response);
+        if (generation !== this.generation) {
+            throw new RpcError({ code: 1006, message: 'WebSocket disconnected during subscription setup' });
         }
-        let id = Number(res.result);
-        $require.Number(id, `Subscription id is not a number ${res.result}`);
-
-        let subscription = new RpcSubscription<TResult>(id, this);
-        this.subscriptions.set(id, {
-            method: req.method,
-            params: req.params,
-            subscription
-        });
+        let existing = this.subscriptions.get(id);
+        if (existing != null) {
+            // Some providers reuse an ID for identical requests. Retain the shared owner.
+            return existing.subscription.retain(value => value);
+        }
+        let entry: SubscriptionEntry = { request, subscription: null, id };
+        let subscription = new RpcSubscription<TResult>(id, this, undefined, () => this.releaseSubscription(entry));
+        entry.subscription = subscription;
+        this.subscriptions.set(id, entry);
+        this.activeSubscriptions.add(entry);
         return subscription;
     }
 
     async unsubscribe(req: TTransport.Request & { method: 'eth_unsubscribe', params: [TTransport.SubscriptionId] }) {
-        let [ id ] = req.params
-        let { params, method, subscription } = this.subscriptions.get(id) ?? {};
-
-        memd.fn.clearMemoized(this.subscribe, { params, method });
-
-        await this.request(req);
-        return subscription;
+        return this.releaseSubscription(this.subscriptions.get(req.params[0]));
     }
 
+    private async releaseSubscription(entry: SubscriptionEntry) {
+        if (entry == null || this.activeSubscriptions.delete(entry) === false) {
+            return null;
+        }
+        let id = entry.id;
+        if (id != null && this.subscriptions.get(id) === entry) {
+            this.subscriptions.delete(id);
+        }
+        this.onSubscriptionsChanged();
+        if (id != null) {
+            let response = await this.request({
+                id: lifecycleRequestId--, jsonrpc: '2.0', method: 'eth_unsubscribe', params: [id]
+            });
+            if (response.error != null) {
+                throw this.subscriptionError(response);
+            }
+        }
+        return entry.subscription;
+    }
 
-    protected onMessage (message: string) {
+    protected get needsRestoration() {
+        return [...this.activeSubscriptions].some(x => x.id == null);
+    }
+
+    protected get hasSubscriptions() {
+        return this.activeSubscriptions.size > 0;
+    }
+
+    /** Invalidate routing before reporting the disconnect or scheduling restoration. */
+    protected onDisconnected() {
+        this.generation++;
+        this.subscriptions.clear();
+        for (let id of [...this.requests.keys()]) {
+            this.deleteRequest(id)?.deferred.resolve($rpc.createConnectionErrorResponse(new Error('WebSocket disconnected')));
+        }
+        for (let entry of this.activeSubscriptions) {
+            entry.id = null;
+            entry.subscription.setStatus('reconnecting');
+            entry.subscription.error(new Error('WebSocket disconnected; reconnecting'));
+        }
+    }
+
+    /** Restores filters exactly. Reconnection does not recover missed notifications. */
+    protected async restoreSubscriptions(): Promise<void> {
+        let generation = this.generation;
+        for (let entry of [...this.activeSubscriptions]) {
+            if (entry.id != null || this.activeSubscriptions.has(entry) === false) {
+                continue;
+            }
+            let response = await this.request({ ...entry.request, id: lifecycleRequestId-- });
+            if (generation !== this.generation) {
+                throw new Error('WebSocket disconnected during subscription restoration');
+            }
+            if (response.error != null) {
+                let error = this.subscriptionError(response);
+                if (response.error.code === 1006) {
+                    throw error;
+                }
+                this.activeSubscriptions.delete(entry);
+                entry.subscription.setStatus('unavailable');
+                entry.subscription.error(error);
+                continue;
+            }
+            let id: TTransport.SubscriptionId;
+            try {
+                id = this.subscriptionId(response);
+            } catch (error) {
+                this.activeSubscriptions.delete(entry);
+                entry.subscription.setStatus('unavailable');
+                entry.subscription.error(error);
+                continue;
+            }
+            if (this.activeSubscriptions.has(entry) === false) {
+                await this.request({ id: lifecycleRequestId--, jsonrpc: '2.0', method: 'eth_unsubscribe', params: [id] });
+                continue;
+            }
+            entry.id = id;
+            entry.subscription.id = id;
+            this.subscriptions.set(id, entry);
+            entry.subscription.setStatus('connected');
+        }
+    }
+
+    protected onMessage(message: string) {
         let json = JSON.parse(message);
-
         if (json.method === 'eth_subscription') {
-            let params = json.params;
-            let id = Number(params.subscription);
-            let data = params.result;
-            let { subscription } = this.subscriptions.get(id) ?? {};
-            subscription?.next(data);
+            this.subscriptions.get(json.params.subscription)?.subscription.next(json.params.result);
             return;
         }
-        let id: string;
-
-        if (Array.isArray(json)) {
-            id = json.map(x => x.id).join('-');
-        } else {
-            id = json.id == null
-                ? null
-                : String(json.id);
-        }
-
+        let id = Array.isArray(json)
+            ? json.map(x => x.id).join('-')
+            : json.id == null ? null : String(json.id);
         if (id == null) {
             if (json.error != null) {
-                // Reject all pending requests if ID is undefined
-                let keys = Array.from(this.requests.keys());
-                for (let i = 0; i < keys.length; i++) {
-                    let key = keys[i];
-                    let entry = this.deleteRequest(key);
-                    if (entry != null) {
-                        entry.deferred.resolve(json);
-                    }
+                for (let key of [...this.requests.keys()]) {
+                    this.deleteRequest(key)?.deferred.resolve(json);
                 }
-                return;
             }
-            l`RPC MessageBasedTransport: No ID for message: ${message}`;
-        }
-
-        let entry = this.deleteRequest(id);
-        if (entry == null) {
             return;
         }
-        entry.deferred.resolve(json);
+        this.deleteRequest(id)?.deferred.resolve(json);
     }
 
-    private addRequest(id: string, deferred: class_Dfr<TTransport.Response | TTransport.Response[]>) {
+    private subscriptionId(response: TTransport.Response): TTransport.SubscriptionId {
+        if (response.error != null) {
+            throw this.subscriptionError(response);
+        }
+        let id = response.result;
+        if (typeof id !== 'string' && typeof id !== 'number') {
+            throw new Error('RPC returned an invalid subscription ID');
+        }
+        return id;
+    }
+
+    private subscriptionError(response: TTransport.Response) {
+        let code = response.error.code;
+        // Provider messages can contain credentials, URL paths or query tokens.
+        return new RpcError({ code, message: code === 1006
+            ? 'WebSocket subscription connection failed or timed out'
+            : 'RPC rejected subscription request (code ' + code + ')' });
+    }
+
+    private addRequest(id: string, deferred: class_Dfr<TTransport.Response | TTransport.Response[]>, subscription: boolean) {
         let timeoutMs = getRpcRequestTimeout(this.optionsBase);
-        let timeout = timeoutMs === 0
-            ? null
-            : setTimeout(() => {
-                let entry = this.deleteRequest(id);
-                if (entry == null) {
-                    return;
+        let timeout = timeoutMs === 0 ? null : setTimeout(() => {
+            let entry = this.deleteRequest(id);
+            if (entry != null) {
+                entry.deferred.resolve($rpc.createConnectionErrorResponse(new RpcRequestTimeoutError(timeoutMs, 'WebSocket RPC')));
+                if (subscription) {
+                    // The peer may have allocated an ID whose acknowledgement was lost.
+                    this.onSubscriptionTimeout();
                 }
-                let error = new RpcRequestTimeoutError(timeoutMs, `${this.optionsBase?.url ?? 'WebSocket'}: RPC`);
-                entry.deferred.resolve($rpc.createConnectionErrorResponse(error, this.optionsBase));
-            }, timeoutMs);
+            }
+        }, timeoutMs);
         this.requests.set(id, { deferred, timeout });
     }
 
@@ -147,12 +217,4 @@ export abstract class MessageBasedTransport extends class_EventEmitter implement
         }
         return entry;
     }
-}
-
-function subscriptionInternalId (req: { method, params }) {
-    let [ key, args ] = req.params;
-    if (args != null) {
-        key += JSON.stringify(args);
-    }
-    return key;
 }
