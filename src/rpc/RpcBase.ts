@@ -105,9 +105,14 @@ export abstract class RpcBase {
         }
 
 
-        let mapped = RpcSubscription.createMapping(subscription, this._transport, x => this._deserialize(`${req.method}.${req.params[0]}`, x))
-        return mapped as RpcSubscription<TReturn>;
-        //return subscription.map(x => this._deserialize(`${req.method}.${req.params[0]}`, x));
+        let type = req.params[0];
+        return RpcSubscription.createMapping<TReturn>(
+            subscription,
+            this._transport,
+            x => this._deserialize(`${req.method}.${type}`, x),
+            undefined,
+            type === 'newHeads'
+        );
     }
 
     private _wrapBody (req: TRpc.IRpcAction): TTransport.Request

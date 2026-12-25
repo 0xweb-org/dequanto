@@ -50,7 +50,7 @@ export abstract class MessageBasedTransport extends class_EventEmitter implement
         let response = await this.request(request);
         let id = this.subscriptionId(response);
         if (generation !== this.generation) {
-            throw new RpcError({ code: 1006, message: 'WebSocket disconnected during subscription setup' });
+            throw this.subscriptionError({ code: 1006, message: 'WebSocket disconnected during subscription setup' });
         }
         let existing = this.subscriptions.get(id);
         if (existing != null) {
@@ -83,7 +83,7 @@ export abstract class MessageBasedTransport extends class_EventEmitter implement
                 id: lifecycleRequestId--, jsonrpc: '2.0', method: 'eth_unsubscribe', params: [id]
             });
             if (response.error != null) {
-                throw this.subscriptionError(response);
+                throw this.subscriptionError(response.error, 'RPC rejected eth_unsubscribe');
             }
         }
         return entry.subscription;
@@ -107,7 +107,7 @@ export abstract class MessageBasedTransport extends class_EventEmitter implement
         for (let entry of this.activeSubscriptions) {
             entry.id = null;
             entry.subscription.setStatus('reconnecting');
-            entry.subscription.error(new Error('WebSocket disconnected; reconnecting'));
+            entry.subscription.error(this.subscriptionError('WebSocket disconnected; reconnecting'));
         }
     }
 
@@ -123,7 +123,7 @@ export abstract class MessageBasedTransport extends class_EventEmitter implement
                 throw new Error('WebSocket disconnected during subscription restoration');
             }
             if (response.error != null) {
-                let error = this.subscriptionError(response);
+                let error = this.subscriptionError(response.error);
                 if (response.error.code === 1006) {
                     throw error;
                 }
@@ -172,23 +172,19 @@ export abstract class MessageBasedTransport extends class_EventEmitter implement
         this.deleteRequest(id)?.deferred.resolve(json);
     }
 
+    private subscriptionError(error: unknown, fallback = 'RPC rejected eth_subscribe') {
+        return RpcError.fromSubscription(error, fallback, this.optionsBase?.url);
+    }
+
     private subscriptionId(response: TTransport.Response): TTransport.SubscriptionId {
         if (response.error != null) {
-            throw this.subscriptionError(response);
+            throw this.subscriptionError(response.error);
         }
         let id = response.result;
         if (typeof id !== 'string' && typeof id !== 'number') {
-            throw new Error('RPC returned an invalid subscription ID');
+            throw this.subscriptionError('RPC returned an invalid subscription ID');
         }
         return id;
-    }
-
-    private subscriptionError(response: TTransport.Response) {
-        let code = response.error.code;
-        // Provider messages can contain credentials, URL paths or query tokens.
-        return new RpcError({ code, message: code === 1006
-            ? 'WebSocket subscription connection failed or timed out'
-            : 'RPC rejected subscription request (code ' + code + ')' });
     }
 
     private addRequest(id: string, deferred: class_Dfr<TTransport.Response | TTransport.Response[]>, subscription: boolean) {

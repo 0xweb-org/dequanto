@@ -61,12 +61,19 @@ UTest.create({
                 let [ block ] = spy.args[0] as TEth.Block[];
                 eq_(typeof block.number, 'number');
 
+                let late = Sinon.spy();
+                subscription.subscribe(late, undefined, true);
+                eq_(late.callCount, 1);
+                eq_(late.args[0][0], block);
+                eq_(spy.callCount, 1);
+
                 `> should fetch another`
                 await rpc.request({ method: 'hardhat_mine' });
                 eq_(spy.callCount, 2);
 
                 let [ nextBlock ] = spy.args[1] as TEth.Block[];
-                eq_(nextBlock.number - block.number, 1n);
+                eq_(nextBlock.number - block.number, 1);
+                eq_(late.callCount, 1);
 
                 await subscription.unsubscribe();
 
@@ -82,6 +89,7 @@ UTest.create({
                 `> Emits after resubscribe`
                 await rpc.request({ method: 'hardhat_mine' });
                 eq_(spy.callCount, 3);
+                await newSubscription.unsubscribe();
             }
         })
     },

@@ -3,6 +3,7 @@ import { WebSocket, WebSocketServer } from 'ws';
 import Sinon from 'sinon';
 import { WsTransport } from 'dequanto/rpc/transports/WsTransport';
 import { Rpc } from 'dequanto/rpc/Rpc';
+import { RpcError } from 'dequanto/rpc/RpcError';
 import { ClientEventsStream } from 'dequanto/clients/ClientEventsStream';
 import { EthWeb3Client } from 'dequanto/clients/EthWeb3Client';
 import { RpcSubscription, RpcLogFilterOptions } from 'dequanto/rpc/RpcSubscription';
@@ -73,9 +74,14 @@ UTest.create({
         WebSocketProvider.get = async () => MockSocket as any;
         MockSocket.fail = true;
         try {
-            let client = new EthWeb3Client({ endpoints: [{ url: 'ws://mock-unavailable', timeout: 100 }] });
+            let client = new EthWeb3Client({ endpoints: [
+                { url: 'https://other.example/private' },
+                { url: 'wss://user:password@mock-unavailable:8443/v3/private?apiKey=secret#fragment', timeout: 100 }
+            ] });
             let { error } = await $promise.caught(client.subscribe('logs', filter));
             eq_(error.code, 1006);
+            eq_(error.rpcHost, 'mock-unavailable');
+            eq_(error.message, 'WebSocket connection failed [mock-unavailable]');
         } finally {
             WebSocketProvider.get = async () => WebSocket as any;
         }
@@ -251,6 +257,57 @@ UTest.create({
         });
     },
 
+    async 'preserves provider diagnostics without request context or nested provider data'() {
+        await withServer(async rpc => {
+            rpc.rejectSubscriptions = true;
+            let message = "Origin is not in the key's allowed domains (CORS)";
+            rpc.rejection = { code: 43, message, data: { message: 'private detail', data: '0xdead' } };
+            let { error } = await $promise.caught(rpc.client.subscribe('logs', filter));
+            eq_(error instanceof RpcError, true);
+            eq_(error.code, 43);
+            eq_(error.message, message + ' [127.0.0.1]');
+            eq_(error.rpcHost, '127.0.0.1');
+            eq_(error.data, undefined);
+            rpc.rejection = { code: -32602 };
+            let missing = await $promise.caught(rpc.client.subscribe('logs', filter));
+            eq_(missing.error.code, -32602);
+            eq_(missing.error.message, 'RPC rejected eth_subscribe [127.0.0.1]');
+        });
+    },
+
+    'omits invalid or unknown endpoints without exposing their contents'() {
+        for (let endpoint of [undefined, 'private-key', 'wss://user:secret@/private', 'file://private/path']) {
+            let error = RpcError.fromSubscription({ code: 43, message: 'Denied' }, undefined, endpoint);
+            eq_(error.rpcHost, undefined);
+            eq_(error.message, 'Denied');
+        }
+    },
+
+    'strips endpoint credentials, headers, keys and serialized request parameters'() {
+        for (let suffix of [
+            'Authorization: Bearer private-token',
+            'authorization: Basic dXNlcjpwYXNz',
+            'X-API-Key: private-key',
+            'API key "private-key"',
+            'apiKey="private key"',
+            'username=alice password=hidden',
+            'alice:hidden@rpc.example',
+            'params=' + JSON.stringify(filter),
+            '(eth_subscribe ' + JSON.stringify(['logs', filter]) + ')',
+            'headers: {"Authorization":"private"}',
+            '\n    at WebSocket.send (private.ts:1)'
+        ]) {
+            let error = RpcError.fromSubscription({ code: 0, message: 'Access denied ' + suffix });
+            eq_(error.message, 'Access denied');
+            eq_(error.code, 0);
+        }
+        for (let message of [null, '   ', { secret: true }, 'Authorization: Bearer secret', 'https://rpc.example/private']) {
+            eq_(RpcError.fromSubscription({ code: 43, message }).message, 'RPC subscription failed');
+        }
+        let safe = 'Subscriptions require an upgrade from the basic plan';
+        eq_(RpcError.fromSubscription({ code: 43, message: safe }).message, safe);
+    },
+
     async 'permanent rejection on restoration becomes unavailable and stops retrying'() {
         await withServer(async rpc => {
             let sub = await rpc.listen('logs', filter);
@@ -259,13 +316,24 @@ UTest.create({
             sub.onStatus(status => statuses.push(status));
             sub.subscribe(() => {}, error => errors.push(error));
             rpc.rejectSubscriptions = true;
+            rpc.rejection = {
+                code: 43,
+                message: 'Origin denied at wss://user:secret@host/key?token=private Authorization: Bearer secret',
+                data: { message: 'private detail' }
+            };
+            let initial = await $promise.caught(rpc.client.subscribe('logs', filter));
             rpc.disconnect();
             await until(() => statuses.includes('unavailable'));
             await $promise.wait(600);
-            eq_(rpc.subscribes.length, 2);
+            eq_(rpc.subscribes.length, 3);
             eq_(errors.length, 2);
-            eq_(errors[1].code, -32601);
-            eq_(errors[1].message.includes('secret'), false);
+            eq_(errors[1] instanceof RpcError, true);
+            eq_(errors[1].code, 43);
+            eq_(errors[0].rpcHost, '127.0.0.1');
+            eq_(errors[1].rpcHost, '127.0.0.1');
+            eq_(errors[1].message, 'Origin denied at [redacted] [127.0.0.1]');
+            eq_(errors[1].message, initial.error.message);
+            eq_(errors[1].data, undefined);
             deepEq_(statuses, ['connected', 'reconnecting', 'unavailable']);
         });
     },
@@ -399,6 +467,9 @@ class SocketRpc {
     requests: any[] = [];
     ids: string[] = [];
     rejectSubscriptions = false;
+    rejection: { code: number, message?: string, data?: unknown } = {
+        code: -32601, message: 'Rejected wss://user:secret@host/secret?token=secret'
+    };
     hold = false;
     private waiting: (() => void)[] = [];
 
@@ -421,7 +492,7 @@ class SocketRpc {
                     ? this.ids[this.subscribes.length - 1] ?? 'subscription-' + this.subscribes.length
                     : true;
                 let reply = () => socket.send(JSON.stringify(this.rejectSubscriptions && request.method === 'eth_subscribe'
-                    ? { id: request.id, error: { code: -32601, message: 'Rejected wss://user:secret@host/secret?token=secret' } }
+                    ? { id: request.id, error: this.rejection }
                     : { id: request.id, result }));
                 if (this.hold && request.method === 'eth_subscribe') {
                     this.waiting.push(reply);

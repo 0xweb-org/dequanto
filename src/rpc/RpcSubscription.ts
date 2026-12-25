@@ -22,6 +22,7 @@ export class RpcSubscription<T> extends SubjectStream<T> implements TTransport.S
     private cleanup: () => void;
     private release: () => Promise<any>;
     private owners = 1;
+    private replayLatest = false;
     private ownerReleased = false;
     private dependents = new Set<RpcSubscription<any>>();
 
@@ -42,6 +43,9 @@ export class RpcSubscription<T> extends SubjectStream<T> implements TTransport.S
 
     /** @internal Transport lifecycle notification. */
     setStatus(status: RpcSubscriptionStatus) {
+        if (this.replayLatest && status === 'reconnecting') {
+            this.value = undefined;
+        }
         this.connectionStatus = status;
         for (let dependent of this.dependents) {
             dependent.id = this.id;
@@ -106,10 +110,16 @@ export class RpcSubscription<T> extends SubjectStream<T> implements TTransport.S
         }
     }
 
-    /** Adds a callback without replaying old logs. Its token removes only that callback. */
+    /** Only newHeads replays the latest header, and only to the new listener. */
     override subscribe(cb: (x: T) => void, onError?: (error: any) => void, once?) {
         if (this.canceled === false) {
-            this._cbs.push([cb, onError, once === true ? { once: true } : null]);
+            let replay = this.replayLatest && this.value !== undefined && this.status === 'connected';
+            if (!replay || once !== true) {
+                this._cbs.push([cb, onError, once === true ? { once: true } : null]);
+            }
+            if (replay) {
+                cb(this.value);
+            }
         }
         return new Subscription(this, cb);
     }
@@ -124,7 +134,7 @@ export class RpcSubscription<T> extends SubjectStream<T> implements TTransport.S
     /** @internal Acquires another owner when the provider shares a subscription ID. */
     retain(mapper: (x: T) => any): RpcSubscription<T> {
         this.owners++;
-        return RpcSubscription.createMapping(this, this.transport, mapper, () => this.releaseOwner());
+        return RpcSubscription.createMapping(this, this.transport, mapper, () => this.releaseOwner(), this.replayLatest);
     }
 
     /**
@@ -176,9 +186,11 @@ export class RpcSubscription<T> extends SubjectStream<T> implements TTransport.S
         subscription: TTransport.Subscription<any>,
         transport: TTransport.Transport,
         mapper: (x: any) => any,
-        release?: () => Promise<any>
+        release?: () => Promise<any>,
+        replayLatest = false
     ): RpcSubscription<T> {
         let stream = new RpcSubscription<T>(subscription.id, transport, mapper);
+        stream.replayLatest = replayLatest;
         if (subscription instanceof RpcSubscription) {
             subscription.dependents.add(stream);
             stream.setStatus(subscription.connectionStatus);

@@ -22,6 +22,7 @@ import { $bigint } from 'dequanto/utils/$bigint';
 
 import { RpcContract, TRpcContractCall } from 'dequanto/rpc/RpcContract';
 import { RpcLogFilterOptions, RpcSubscription, RpcSubscriptionOptions } from 'dequanto/rpc/RpcSubscription';
+import { RpcError } from 'dequanto/rpc/RpcError';
 import { TEth } from 'dequanto/models/TEth';
 
 import { PromiseEvent } from 'dequanto/class/PromiseEvent';
@@ -225,6 +226,7 @@ export abstract class Web3Client implements IWeb3Client {
         }
         return new Promise((resolve, reject) => {
             let subscription: RpcSubscription<any>;
+            let endpoint: string;
             let offStatus: () => void;
             let aborted = false;
             const onAbort = () => {
@@ -246,6 +248,7 @@ export abstract class Web3Client implements IWeb3Client {
                 let wClient;
                 try {
                     wClient = await this.pool.getWrappedWeb3({ ws: true });
+                    endpoint = wClient.config?.url;
                 } catch {
                     throw new Error('No WebSocket endpoint is available for subscriptions');
                 }
@@ -254,7 +257,7 @@ export abstract class Web3Client implements IWeb3Client {
                 }
                 let connectionError = await wClient.ensureConnected();
                 if (connectionError != null) {
-                    throw new Error('WebSocket subscription connection failed');
+                    throw connectionError;
                 }
                 if (aborted) {
                     return;
@@ -277,15 +280,7 @@ export abstract class Web3Client implements IWeb3Client {
                 resolve(subscription);
             })().catch(error => {
                 signal?.removeEventListener('abort', onAbort);
-                // Never expose provider URL credentials or provider-supplied error data.
-                let safeError = new Error(error.code == null
-                    ? (error.message === 'No WebSocket endpoint is available for subscriptions'
-                        ? error.message : 'WebSocket subscription setup failed')
-                    : (error.code === 1006
-                        ? 'WebSocket subscription connection failed or timed out'
-                        : 'RPC rejected eth_subscribe (code ' + error.code + ')'));
-                Object.assign(safeError, { code: error.code });
-                reject(safeError);
+                reject(RpcError.fromSubscription(error, 'WebSocket subscription setup failed', endpoint));
             });
         });
     }

@@ -82,11 +82,11 @@ export class EIP1193Transport implements TTransport.Transport {
             response = await this.request(req);
         } catch (error) {
             this.stopListeningWhenIdle();
-            throw error;
+            throw RpcError.fromSubscription(error);
         }
         if (response.error != null) {
             this.stopListeningWhenIdle();
-            throw new RpcError(response.error, req);
+            throw RpcError.fromSubscription(response.error, 'RPC rejected eth_subscribe');
         }
 
         let id = response.result as TTransport.SubscriptionId;
@@ -109,7 +109,7 @@ export class EIP1193Transport implements TTransport.Transport {
 
         let response = await this.request(req);
         if (response.error != null) {
-            throw new RpcError(response.error, req);
+            throw RpcError.fromSubscription(response.error, 'RPC rejected eth_unsubscribe');
         }
 
         this.subscriptions.delete(String(id));
