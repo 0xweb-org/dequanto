@@ -4,6 +4,7 @@ import { HardhatProvider } from 'dequanto/hardhat/HardhatProvider';
 import { EventsIndexer } from 'dequanto/indexer/EventsIndexer';
 import { $date } from 'dequanto/utils/$date';
 import { $promise } from 'dequanto/utils/$promise';
+import { $contract } from 'dequanto/utils/$contract';
 import { File, Directory } from 'atma-io';
 import { $require } from 'dequanto/utils/$require';
 import { l } from 'dequanto/utils/$logger';
@@ -70,7 +71,7 @@ UTest.create({
         eq_(storageData.length, 3);
 
         let storageMetaData = await File.readAsync<any[]>(`${BASE_DIR}meta-arr.json`);
-        eq_(storageMetaData.find(x => x.event === 'Number').lastBlock, blockNr);
+        eq_(storageMetaData.find(x => x.event === $contract.keccak256('Number(uint256)')).lastBlock, blockNr);
 
         let resultMany = await indexer.getPastLogs([ 'Number', 'String' ]);
 
@@ -128,6 +129,72 @@ UTest.create({
 
         let nums = alot(events.logs).map(x => x.params.num).toArray();
         deepEq_(nums, [2n]);
+    },
+    async 'indexes equal-arity overloads by topic and restores the correct ABI from disk' () {
+        let { contract } = await hh.deployCode(`
+            contract Overloaded {
+                event Updated(uint256 indexed value);
+                event Updated(string value);
+                function update() external {
+                    emit Updated(uint256(42));
+                    emit Updated("hello");
+                }
+            }
+        `, { client });
+        await contract.$receipt().update(deployer);
+        let options = { name: 'Overloaded', fs: { directory: FS_DIR } };
+        let indexer = new EventsIndexer(contract, options);
+        let numberTopic = $contract.keccak256('Updated(uint256)');
+        let stringTopic = $contract.keccak256('Updated(string)');
+        let numbers = await indexer.getPastLogs('Updated(uint256)');
+        eq_(numbers.logs.length, 1);
+        eq_(numbers.logs[0].event, 'Updated');
+        eq_(numbers.logs[0].topic0, numberTopic);
+        eq_(numbers.logs[0].params.value, 42n);
+
+        let strings = [];
+        for await (let page of indexer.getPastLogsStream('Updated(string)')) {
+            strings.push(...page.logs);
+        }
+        eq_(strings.length, 1);
+        eq_(strings[0].topic0, stringTopic);
+        eq_(strings[0].params.value, 'hello');
+        let metadata = await indexer.storeMeta.fetch();
+        deepEq_(metadata.map(x => x.event).sort(), [numberTopic, stringTopic].sort());
+
+        let reloaded = new EventsIndexer(contract, options);
+        let all = await reloaded.getPastLogs('Updated');
+        eq_(all.infos.fetched, 0);
+        deepEq_(all.logs.map(x => x.topic0), [numberTopic, stringTopic]);
+        eq_(typeof all.logs[0].params.value, 'bigint');
+        eq_(all.logs[1].params.value, 'hello');
+        let selected = await reloaded.getPastLogs(['Updated(string)']);
+        eq_(selected.logs.length, 1);
+        eq_(selected.logs[0].topic0, stringTopic);
+        let filtered = await reloaded.getPastLogs('Updated(uint256)', { params: { value: '0x2a' } });
+        eq_(filtered.logs.length, 1);
+        let unfiltered = await reloaded.getPastLogs(numberTopic);
+        eq_(unfiltered.logs.length, 1);
+        eq_(unfiltered.infos.fetched, 0);
+        eq_(unfiltered.logs[0].topic0, numberTopic);
+
+        for (let query of ['*', 'Updated', ['Updated(uint256)', 'Updated(string)']]) {
+            let options = { params: { value: '0x2a' } };
+            let batch = await $promise.caught(indexer.getPastLogs(query, options));
+            let stream = await $promise.caught(indexer.getPastLogsStream(query, options).next());
+            eq_(batch.error?.message, 'Parameter filtering requires a single concrete event');
+            eq_(stream.error?.message, 'Parameter filtering requires a single concrete event');
+        }
+
+        let partial = new EventsIndexer(contract, { ...options, name: 'Partial' });
+        await partial.getPastLogs('Updated(uint256)');
+        let topics = [];
+        for await (let page of partial.getPastLogsStream(['Updated(uint256)', 'Updated(string)'])) {
+            topics.push(...page.logs.map(x => x.topic0));
+        }
+        deepEq_(topics, [numberTopic, stringTopic]);
+        let { error } = await $promise.caught(indexer.getPastLogs('Updated(address)'));
+        $require.match(/Updated\(address\).*not found/, error.message);
     },
     async 'fetch events streamed' () {
 

@@ -75,6 +75,12 @@ export namespace TTransport {
 
 export const DEFAULT_RPC_REQUEST_TIMEOUT = 3 * 60 * 1000;
 
+export class UnsupportedWebSocketConfigError extends Error {
+    constructor() {
+        super('WebSocket clientConfig is only supported in Node.js');
+    }
+}
+
 export class RpcRequestTimeoutError extends Error {
     override name = 'RpcRequestTimeoutError';
     code = 1006;

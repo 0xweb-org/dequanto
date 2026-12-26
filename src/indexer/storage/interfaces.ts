@@ -5,6 +5,7 @@ export type TEventsIndexerItem = ITxLogItem<any> & {
 }
 
 export type TEventsIndexerMeta = {
+    /** Full topic0, '*' for wildcard scans, or a legacy event name. */
     event: string
     lastBlock: number
     filterKey?: string

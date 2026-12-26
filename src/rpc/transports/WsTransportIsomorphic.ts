@@ -1,4 +1,6 @@
 import { $dependency } from 'dequanto/utils/$dependency';
+import type { ClientOptions } from 'ws';
+import { UnsupportedWebSocketConfigError } from './ITransport';
 
 declare var MozWebSocket;
 declare var window;
@@ -23,10 +25,15 @@ if (ws == null && typeof self !== 'undefined') {
 }
 
 export namespace WebSocketProvider {
-    export async function get (): Promise<typeof ws> {
-        if (ws != null) {
+    export async function get (clientConfig?: ClientOptions): Promise<typeof ws> {
+        if (clientConfig == null && ws != null) {
             return ws;
         }
-        return $dependency.load('ws');
+        if (clientConfig != null && (typeof window !== 'undefined' || typeof process === 'undefined' || !process.versions?.node)) {
+            throw new UnsupportedWebSocketConfigError();
+        }
+        // Node's native WebSocket does not implement the ws ClientOptions API.
+        const module = await $dependency.load('ws');
+        return module.WebSocket ?? module.default ?? module;
     }
 }

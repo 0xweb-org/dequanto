@@ -60,7 +60,7 @@ export class FsEventsMetaStore <T extends ContractBase> implements IEventsIndexe
     }
 
     async removeMany (meta: TEventsIndexerMeta[]) {
-        await this.store.removeMany(meta.map(x => x.event));
+        await this.store.removeMany(meta.map(x => this.store.options.key(x)));
     }
 
 }

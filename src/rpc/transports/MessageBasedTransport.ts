@@ -1,4 +1,4 @@
-import { getRpcRequestTimeout, RpcRequestTimeoutError, TTransport } from './ITransport';
+import { getRpcRequestTimeout, RpcRequestTimeoutError, TTransport, UnsupportedWebSocketConfigError } from './ITransport';
 import { class_Dfr, class_EventEmitter } from 'atma-utils';
 import { RpcSubscription } from '../RpcSubscription';
 import { RpcError } from '../RpcError';
@@ -36,8 +36,12 @@ export abstract class MessageBasedTransport extends class_EventEmitter implement
         let dfr = new class_Dfr<TTransport.Response>();
         let id = Array.isArray(req) ? req.map(x => x.id).join('-') : String(req.id);
         this.addRequest(id, dfr, !Array.isArray(req) && req.method === 'eth_subscribe');
-        this.send(JSON.stringify(req)).catch(() => {
+        this.send(JSON.stringify(req)).catch(error => {
             let entry = this.deleteRequest(id);
+            if (error instanceof UnsupportedWebSocketConfigError) {
+                entry?.deferred.reject(error);
+                return;
+            }
             entry?.deferred.resolve($rpc.createConnectionErrorResponse(new Error('WebSocket connection failed')));
         });
         return dfr;

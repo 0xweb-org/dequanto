@@ -102,9 +102,13 @@ class WsTransportSingleton extends MessageBasedTransport {
     }
 
     private async open(): Promise<import('ws')> {
-        const WebSocket = await WebSocketProvider.get();
+        const { url, clientConfig } = this.options;
+        const WebSocket = await WebSocketProvider.get(clientConfig);
         return new Promise((resolve, reject) => {
-            const ws = new WebSocket(this.options.url, this.options.clientConfig ?? {});
+            const ws = clientConfig == null
+                ? new WebSocket(url)
+                : new WebSocket(url, clientConfig);
+
             let opened = false;
             let ended = false;
             let timer: ReturnType<typeof setTimeout>;

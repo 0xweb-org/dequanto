@@ -16,12 +16,14 @@ import { WClient } from 'dequanto/clients/ClientPool';
 import { TEth } from 'dequanto/models/TEth';
 import { l } from 'dequanto/utils/$logger';
 import { PackedRanges } from 'dequanto/class/PackedRanges';
+import { EventAbiIndex } from './EventAbiIndex';
 
 
 export class EventsIndexer <TContract extends ContractBase> {
 
     public store: IEventsIndexerStore
     public storeMeta: IEventsIndexerMetaStore
+    private eventAbi: EventAbiIndex;
 
     constructor(public contract: TContract, public options: {
         // Load events from a contract deployed to multiple addresses
@@ -42,6 +44,7 @@ export class EventsIndexer <TContract extends ContractBase> {
         }
     }) {
         let client = contract.client;
+        this.eventAbi = new EventAbiIndex(contract.abi);
 
         this.store = options?.store ?? new FsEventsIndexerStore(contract, {
             addresses: this.options.addresses,
@@ -76,13 +79,15 @@ export class EventsIndexer <TContract extends ContractBase> {
         await (this.storeMeta as FsEventsMetaStore<TContract>).ensureMigrated();
     }
 
+    /** A name selects all overloads. A canonical signature such as Updated(uint256) or a full topic0 selects one. */
     async getPastLogs <
         TLogName extends GetEventLogNames<TContract>,
     > (
-        event: TLogName | TLogName[] | '*',
+        event: EventQuery<TLogName>,
         filter?: {
             fromBlock?: number
             toBlock?: number
+            /** Filters indexed arguments only. The query must resolve to one concrete event. */
             params?: Partial<TContract['Types']['Events'][TLogName]['outputParams']>
         }
     ): Promise<{
@@ -95,8 +100,8 @@ export class EventsIndexer <TContract extends ContractBase> {
         let contract = this.contract;
         let client = contract.client;
         let fromBlock = filter?.fromBlock;
+        let events = this.resolveEvents(event, filter?.params);
         let toBlock = filter?.toBlock ?? await client.getBlockNumber();
-        let events = Array.isArray(event) ? event as string[] : [ event as string ];
         let filterKey = this.getFilterKey(filter?.params);
         let ranges = await this.getRanges(events, this.options.initialBlockNumber, toBlock, {
             fromBlock,
@@ -111,16 +116,18 @@ export class EventsIndexer <TContract extends ContractBase> {
         };
     }
 
+    /** Accepts the same names, canonical signatures and wildcard as getPastLogs. */
     async * getPastLogsStream <
         TLogName extends GetEventLogNames<TContract>,
     > (
-        event: TLogName | TLogName[] | '*',
+        event: EventQuery<TLogName>,
         options?: {
             // Includes block
             fromBlock?: number
             // Includes block
             toBlock?: number
             blockRangeLimits?: WClient['blockRangeLimits']
+            /** Filters indexed arguments only. The event query must resolve to one concrete event. */
             params?: Partial<TContract['Types']['Events'][TLogName]['outputParams']>
         },
     ): AsyncGenerator<
@@ -133,8 +140,8 @@ export class EventsIndexer <TContract extends ContractBase> {
         let contract = this.contract;
         let client = contract.client;
         let fromBlock = options?.fromBlock;
+        let events = this.resolveEvents(event, options?.params);
         let toBlock = options?.toBlock ?? await client.getBlockNumber();
-        let events = Array.isArray(event) ? event as string[] : [ event as string ];
         let filterKey = this.getFilterKey(options?.params);
         let ranges = await this.getRanges(events, this.options.initialBlockNumber, toBlock, {
             fromBlock,
@@ -144,7 +151,7 @@ export class EventsIndexer <TContract extends ContractBase> {
         let dfrInner = new class_Dfr<any>();
         let dfrOuter = new class_Dfr<any>();
 
-        this.getPastLogsRanges(ranges, events, toBlock, fromBlock, {
+        let producer = this.getPastLogsRanges(ranges, events, toBlock, fromBlock, {
             params: options?.params,
             blockRangeLimits: options?.blockRangeLimits,
             streamed: true,
@@ -154,22 +161,40 @@ export class EventsIndexer <TContract extends ContractBase> {
             }
         });
 
+        // A failed fetch or write may never emit another progress update.
+        producer.then(() => {
+            dfrInner.resolve(null);
+        }, error => {
+            dfrInner.reject(error);
+        });
+
         while (true) {
             let result = await dfrInner;
+            if (result == null) {
+                return;
+            }
             dfrOuter.defer();
             dfrInner.defer();
 
+            let resumed = false;
             try {
                 yield result;
-            } catch (err) {
-                dfrOuter.reject(err);
-                break;
+                resumed = true;
+            } finally {
+                if (result.completed) {
+                    // The last progress update can precede the final metadata write.
+                    dfrOuter.resolve();
+                    await producer;
+                } else if (resumed) {
+                    dfrOuter.resolve();
+                } else {
+                    // A consumer break or throw must stop the producer at this page.
+                    dfrOuter.reject(new Error('Log stream closed by consumer'));
+                    await producer.catch(() => {});
+                }
             }
-
-            dfrOuter.resolve();
-
             if (result.completed) {
-                break;
+                return;
             }
         }
     }
@@ -207,7 +232,7 @@ export class EventsIndexer <TContract extends ContractBase> {
         let logsMetaArr = await this.storeMeta.fetch();
         let eventsBlock = alot(logsMetaArr)
             .filter(x => x.filterKey == opts?.filterKey)
-            .toDictionary(x => x.event, x => x);
+            .toDictionary(x => this.eventAbi.uniqueTopic(x.event) ?? x.event, x => x);
 
         let logsMeta = await alot(events).mapAsync(async event => {
             let lastBlock = eventsBlock[event]?.lastBlock ?? initialBlockNumber ?? await this.getInitialBlockNumber();
@@ -265,6 +290,10 @@ export class EventsIndexer <TContract extends ContractBase> {
                 events,
                 params: options?.params,
             });
+            // A combined query refetches all selected topics where any coverage is missing.
+            cachedStreamedBuffer = cachedStreamedBuffer.filter(log => !ranges.load.some(range =>
+                range.fromBlock <= log.blockNumber && log.blockNumber <= range.toBlock
+            ));
             infos.cached = cachedStreamedBuffer.length;
             // Note: we do not emit progress right away to preserve order in the progress callback
             // Consider: we have blocks [100-150] in cache
@@ -296,7 +325,8 @@ export class EventsIndexer <TContract extends ContractBase> {
             let range = ranges.load[i];
             let { fromBlock, toBlock, events: rangeEvents } = range;
 
-            let fetched = await contract.getPastLogs(rangeEvents?.length > 0 ? rangeEvents : events, {
+            let query = rangeEvents?.length > 0 ? rangeEvents : events;
+            let fetchOptions: TEventLogOptions<any> = {
                 streamed: options?.streamed,
                 addresses: this.options.addresses,
                 fromBlock: fromBlock,
@@ -375,7 +405,12 @@ export class EventsIndexer <TContract extends ContractBase> {
                         });
                     }
                 }
-            });
+            };
+            if (query[0] === '*') {
+                await contract.getPastLogs(query, fetchOptions);
+            } else {
+                await contract.$getPastLogsParsed(query.map(topic => this.eventAbi.byTopic.get(topic)), fetchOptions);
+            }
 
             if (buffer.length > 0) {
                 await this.upsert(buffer, events, ranges, fromBlock, toBlock, options);
@@ -432,13 +467,21 @@ export class EventsIndexer <TContract extends ContractBase> {
         let arr = await this.store.fetch(filter);
         let events = filter.events;
         if (events?.[0] !== '*') {
-            let requestedEvents = alot(events).toDictionary(x => x);
-            arr = arr.filter(x => x.event in requestedEvents);
+            let requestedEvents = new Set(events);
+            arr = arr.filter(x => requestedEvents.has(x.topic0?.toLowerCase() ?? this.eventAbi.uniqueTopic(x.event)));
         }
         let filterKey = this.getFilterKey(filter.params);
         arr = arr.filter(x => x.filterKey == filterKey);
         return alot(arr).sortBy(x => x.id).toArray();
     }
+    private resolveEvents(event: EventQuery<GetEventLogNames<TContract>>, params?: object) {
+        let events = this.eventAbi.resolve((Array.isArray(event) ? event : [event]) as string[]);
+        if (params != null && (events.length !== 1 || events[0] === '*')) {
+            throw new Error('Parameter filtering requires a single concrete event');
+        }
+        return events;
+    }
+
     private getFilterKey (params) {
         if (params == null) {
             return;
@@ -511,4 +554,6 @@ type TRangeLoader = {
 }
 
 type GetEventLogNames<T extends ContractBase> = keyof T['Types']['Events'];
+type EventReference<T> = T | `${T & string}(${string})` | TEth.Hex;
+type EventQuery<T> = EventReference<T> | EventReference<T>[] | '*';
 type GetTypes<T extends ContractBase> = T['Types'];

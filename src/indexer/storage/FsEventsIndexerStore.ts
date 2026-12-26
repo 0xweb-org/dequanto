@@ -1,15 +1,15 @@
 import alot from 'alot'
 import { TAddress } from 'dequanto/models/TAddress'
-import { IEventsIndexerStore } from './interfaces'
+import { IEventsIndexerStore, TEventsIndexerItem } from './interfaces'
 import { TAbiInput, TAbiItem } from 'dequanto/types/TAbi'
 import { ContractBase } from 'dequanto/contracts/ContractBase'
 import { ITxLogItem } from 'dequanto/txs/receipt/ITxLogItem'
 import { $date } from 'dequanto/utils/$date'
 import { JsonArrayMultiStore } from 'dequanto/json/JsonArrayMultiStore'
 import { FsEventsStoreUtils } from './FsEventsStoreUtils'
-import { $require } from 'dequanto/utils/$require'
 import { JsonArrayStore } from 'dequanto/json/JsonArrayStore'
 import { File } from 'atma-io'
+import { EventAbiIndex } from '../EventAbiIndex'
 
 
 export class FsEventsIndexerStore <T extends ContractBase> implements IEventsIndexerStore {
@@ -18,7 +18,7 @@ export class FsEventsIndexerStore <T extends ContractBase> implements IEventsInd
     /** @deprecated For migration only */
     private storeV0: JsonArrayStore<ITxLogItem<any>>
     private range: number;
-    private abi: Record<string, TAbiItem>;
+    private abi: EventAbiIndex;
 
 
     constructor(public contract: T, public options: {
@@ -48,7 +48,7 @@ export class FsEventsIndexerStore <T extends ContractBase> implements IEventsInd
         let rangeSeconds = options?.fs?.rangeSeconds ?? $date.parseTimespan('1week',  {  get: 's' });
 
         this.range = Math.floor(rangeSeconds / blockTimeAvg);
-        this.abi = alot(this.contract.abi).filter(x => x.type === 'event').toDictionary(x => x.name, x => x);
+        this.abi = new EventAbiIndex(this.contract.abi);
 
         let path = FsEventsStoreUtils.getDirectory(contract, {
             name: options.name,
@@ -59,7 +59,7 @@ export class FsEventsIndexerStore <T extends ContractBase> implements IEventsInd
 
         this.store = new JsonArrayMultiStore<ITxLogItem<any>>({
             path: path,
-            key: x => x.id,
+            key: (x: TEventsIndexerItem) => x.filterKey == null ? x.id : `${x.id}:${x.filterKey}`,
             map: x => this.map(x),
             serialize: x => this.serialize(x),
             groupKey: x => x.blockNumber,
@@ -108,14 +108,18 @@ export class FsEventsIndexerStore <T extends ContractBase> implements IEventsInd
 
     private map (x): ITxLogItem<any> {
 
-        let abi = this.abi[x.event];
-        $require.notNull(abi, `ABI for ${x.event} was not found`)
-
         let blockNumber = Math.floor(x.id / 100000);
         let logIndex = x.id % 100000;
+        let topic0 = x.topic0?.toLowerCase() ?? this.abi.uniqueTopic(x.event);
+        let abi = this.abi.byTopic.get(topic0);
+        if (abi == null) {
+            // An old name-only row cannot be decoded safely after an overload is added.
+            return { ...x, blockNumber, logIndex };
+        }
         x.params = EventAbiInputs.deserialize(x.params, abi);
         return {
             ...x,
+            topic0,
             blockNumber,
             logIndex,
             arguments: abi.inputs.map(input => {

@@ -1,4 +1,5 @@
 import { TAddress } from 'dequanto/models/TAddress';
+import type { TEth } from 'dequanto/models/TEth';
 import { TPlatform } from 'dequanto/models/TPlatform';
 import { type TAbiItem } from 'dequanto/types/TAbi';
 
@@ -10,6 +11,8 @@ export interface ITxLogItem<TParams = { [name: string]: any }, TEventName = stri
     transactionHash: string
     address: TAddress
     event: TEventName
+    /** Signature topic for non-anonymous events when available. */
+    topic0?: TEth.Hex
     arguments: {
         name?: string
         value: any

@@ -444,6 +444,7 @@ export abstract class ContractBase {
         }
 
         let parsed = $contract.parseLogWithAbi(log, abi);
+        parsed.topic0 = log.topics[0];
         return parsed;
     }
     protected async $getPastLogs(filters: RpcTypes.Filter, options?: {
