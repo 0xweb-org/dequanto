@@ -9,7 +9,6 @@ import alot from 'alot';
 import { $types } from 'dequanto/solidity/utils/$types';
 import { $is } from 'dequanto/utils/$is';
 import { ITxLogItem } from 'dequanto/txs/receipt/ITxLogItem';
-import { $logger } from 'dequanto/utils/$logger';
 import { $require } from 'dequanto/utils/$require';
 import { AbiCoder } from './abi-coder';
 
@@ -254,18 +253,29 @@ export namespace $abi {
      * Payloads must be complete canonical ABI encodings. Indexed references remain hashes.
      */
     export function decodeLog(log: TEth.Log, mix: TAbiItem[] | TAbiItem | string): ITxLogItem {
+        const metadata = {
+            id: log.blockNumber * 100_000 + log.logIndex,
+            blockNumber: log.blockNumber,
+            logIndex: log.logIndex,
+            transactionHash: log.transactionHash,
+            address: log.address,
+        };
         let abiItem: TAbiItem;
+        mix ??= [];
         if (typeof mix === 'string') {
             abiItem = $abiParser.parseMethod(mix);
             abiItem.anonymous = /\banonymous\s*$/.test(mix);
         } else if (Array.isArray(mix)) {
             abiItem = findAbiForLog(log, mix);
             if (abiItem == null) {
-                $logger.log(`Abi not found for ${log.topics[0]} within ${mix.map(x => x.name)}`);
-                return <any>{
-                    event: 'Unknown',
-                    ...log,
-                }
+                return {
+                    ...metadata,
+                    event: '<unknown>',
+                    topic0: log.topics[0],
+                    arguments: null,
+                    params: null,
+                    log,
+                };
             }
         } else {
             abiItem = mix;
@@ -283,11 +293,7 @@ export namespace $abi {
         }, {});
 
         return {
-            id: log.blockNumber * 100_000 + log.logIndex,
-            blockNumber: log.blockNumber,
-            logIndex: log.logIndex,
-            transactionHash: log.transactionHash,
-            address: log.address,
+            ...metadata,
             event: abiItem.name,
             arguments: args,
             params: params,

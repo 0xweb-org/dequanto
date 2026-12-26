@@ -13,6 +13,8 @@ export interface ITxLogItem<TParams = { [name: string]: any }, TEventName = stri
     event: TEventName
     /** Signature topic for non-anonymous events when available. */
     topic0?: TEth.Hex
+    /** Original RPC log for `<unknown>` events. Both arguments and params are null in this case. */
+    log?: TEth.Log
     arguments: {
         name?: string
         value: any

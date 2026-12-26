@@ -107,6 +107,9 @@ export class FsEventsIndexerStore <T extends ContractBase> implements IEventsInd
     }
 
     private map (x): ITxLogItem<any> {
+        if (x.event === '<unknown>') {
+            return x;
+        }
 
         let blockNumber = Math.floor(x.id / 100000);
         let logIndex = x.id % 100000;
@@ -128,6 +131,9 @@ export class FsEventsIndexerStore <T extends ContractBase> implements IEventsInd
         };
     }
     private serialize (x: ITxLogItem<any>) {
+        if (x.event === '<unknown>') {
+            return x;
+        }
         return {
             ...x,
             // Remove redundant data

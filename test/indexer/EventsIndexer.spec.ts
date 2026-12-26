@@ -2,6 +2,7 @@ import { UTest } from 'atma-utest';
 import alot from 'alot';
 import { HardhatProvider } from 'dequanto/hardhat/HardhatProvider';
 import { EventsIndexer } from 'dequanto/indexer/EventsIndexer';
+import type { TEventsIndexerItem } from 'dequanto/indexer/storage/interfaces';
 import { $date } from 'dequanto/utils/$date';
 import { $promise } from 'dequanto/utils/$promise';
 import { $contract } from 'dequanto/utils/$contract';
@@ -38,6 +39,35 @@ UTest.create({
     },
     async $after () {
         await client.debug.reset();
+    },
+    async 'wildcard scans preserve unknown logs across cache reloads' () {
+        const { contract } = await hh.deployCode(code, { client });
+        await contract.$receipt().emitNumber(deployer, 1);
+        await contract.$receipt().emitString(deployer, 'hello');
+        contract.abi = [];
+        const options = { name: 'UnknownEvents', initialBlockNumber: 0, fs: { directory: FS_DIR } };
+        const { logs } = await new EventsIndexer(contract, options).getPastLogs('*');
+        eq_(logs.length, 2);
+        eq_(logs[0].id < logs[1].id, true);
+        for (const item of logs) {
+            eq_(item.event, '<unknown>');
+            eq_(item.topic0, item.log.topics[0]);
+            eq_(item.log.address.toLowerCase(), contract.address.toLowerCase());
+            eq_(item.blockNumber, item.log.blockNumber);
+            eq_(item.logIndex, item.log.logIndex);
+            eq_(item.transactionHash, item.log.transactionHash);
+            eq_(item.address, item.log.address);
+        }
+
+        const cached = new EventsIndexer(contract, options);
+        const reloaded = [];
+        for await (const page of cached.getPastLogsStream('*')) {
+            eq_(page.infos.cached, 2);
+            eq_(page.latestBlock, logs[1].log.blockNumber);
+            reloaded.push(...page.logs);
+        }
+        // JSON omits the indexer's undefined filterKey on wildcard scans.
+        deepEq_(reloaded, logs.map(({ filterKey, ...item }: TEventsIndexerItem) => item));
     },
     async 'fetch events' () {
 

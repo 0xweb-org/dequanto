@@ -137,7 +137,20 @@ UTest.create({
     },
     'returns null for unknown signatures and handles empty events'() {
         eq_($abi.findAbiForLog(transfer, []), null);
-        eq_($abi.decodeLog(transfer, []).event, 'Unknown');
+        const unknown = $abi.decodeLog(transfer, []);
+        assert.strictEqual(unknown.log, transfer);
+        assert.deepStrictEqual(unknown, {
+            event: '<unknown>',
+            id: 4_200_007,
+            blockNumber: transfer.blockNumber,
+            logIndex: transfer.logIndex,
+            transactionHash: transfer.transactionHash,
+            address: transfer.address,
+            topic0: transfer.topics[0],
+            arguments: null,
+            params: null,
+            log: transfer,
+        });
         const abi: TAbiItem = { type: 'event', name: 'Empty' };
         const log = { ...transfer, topics: [$abi.getSelectorFromAbi(abi)], data: '0x' as TEth.Hex };
         eq_($abi.findAbiForLog(log, [abi]), abi);
