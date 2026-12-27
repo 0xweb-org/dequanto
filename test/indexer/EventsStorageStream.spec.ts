@@ -7,7 +7,12 @@ import { $contract } from 'dequanto/utils/$contract';
 const directory = './test/tmp/indexer-stream/';
 const contract = {
     address: '0x1234',
-    client: { platform: 'hardhat', network: 'test', blockTimeAvg: 12_000 },
+    client: {
+        platform: 'hardhat', network: 'test', blockTimeAvg: 12_000,
+        async getBlocks(blocks: number[]) {
+            return blocks.map(number => ({ number, timestamp: number * 12 }));
+        }
+    },
     abi: ['uint256', 'string'].map(type => ({
         type: 'event', name: 'Updated', inputs: [{ type, name: 'value', indexed: type === 'uint256' }]
     })),
@@ -51,6 +56,55 @@ UTest.create({
     },
     async $after() {
         await Directory.removeAsync(directory);
+    },
+    async 'samples only missing blocks before streaming and persisting timestamps'() {
+        const requests: number[][] = [];
+        const source = {
+            ...contract,
+            client: {
+                ...contract.client,
+                async getBlocks(blocks: number[]) {
+                    requests.push(blocks);
+                    return contract.client.getBlocks(blocks);
+                }
+            },
+            async $getPastLogsParsed(abis, options) {
+                const logs = Array.from({ length: 23 }, (_, i) => 23 - i).flatMap(blockNumber =>
+                    [0, 1].map(logIndex => ({
+                        event: 'Updated', blockNumber, logIndex, id: blockNumber * 100_000 + logIndex,
+                        blockTimestamp: blockNumber === 2 && logIndex === 1 ? 25 : undefined,
+                        topic0: $contract.keccak256(number), params: { value: 1n },
+                    }))
+                );
+                await options.onProgress({ logs, completed: true, latestBlock: 23 });
+            }
+        };
+        const config = { name: 'timestamps', fs: { directory, blocksPerFile: 10 } };
+        const db = new EventsIndexer(source as any, config);
+        const range = { fromBlock: 1, toBlock: 23 };
+        const timestamps = [];
+        for await (const page of db.getPastLogsStream(number, range)) {
+            for (const log of page.logs) {
+                assert.strictEqual(log.blockTimestamp, log.blockNumber === 2 ? 25 : log.blockNumber * 12);
+                timestamps.push(log.blockTimestamp);
+            }
+        }
+        eq_(timestamps.length, 46);
+        const cached = await new EventsIndexer(source as any, config).getPastLogs(number, range);
+        eq_(cached.infos.cached, 46);
+        deepEq_(cached.logs.map(x => x.blockTimestamp), timestamps);
+        deepEq_(requests, [[1, 22, 23]]);
+    },
+    async 'rejects missing timestamp anchors before delivering or saving the page'() {
+        const source = {
+            ...contract,
+            client: { ...contract.client, async getBlocks() { return [null]; } },
+        };
+        const db = new EventsIndexer(source as any, { name: 'missing-anchor', fs: { directory } });
+        const stream = db.getPastLogsStream(number, { fromBlock: 2, toBlock: 2 });
+        await assert.rejects(stream.next(), /Block was not loaded: 2/);
+        deepEq_(await db.store.fetch(), []);
+        deepEq_(await db.storeMeta.fetch(), []);
     },
     async 'combines partial per-topic coverage in order and persists gaps including empty blocks'() {
         const db = indexer('partial');
@@ -153,6 +207,7 @@ UTest.create({
             pages.push(page);
         }
         deepEq_(pages.map(x => x.logs[0].id), [0, 1, 2]);
+        deepEq_(pages.map(x => x.logs[0].blockTimestamp), [0, 0, 0]);
         deepEq_(pages.map(x => x.completed), [false, false, true]);
         deepEq_(pages.map(x => x.infos.cached), [1, 2, 3]);
     },

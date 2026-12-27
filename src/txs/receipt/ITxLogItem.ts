@@ -7,6 +7,8 @@ export interface ITxLogItem<TParams = { [name: string]: any }, TEventName = stri
     // The overall unique Log ID based on blockNumber and logIndex
     id: number
     blockNumber: number
+    /** Unix seconds. EventsIndexer interpolates missing timestamps between sampled blocks. */
+    blockTimestamp?: number
     logIndex: number
     transactionHash: string
     address: TAddress

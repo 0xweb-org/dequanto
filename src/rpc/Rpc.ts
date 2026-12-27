@@ -1880,6 +1880,7 @@ flashbots_getBundleStatsV2(bundleId: {
         },
         "Log": {
             "removed": "boolean",
+            "blockTimestamp": "number",
             "logIndex": "number",
             "transactionIndex": "number",
             "transactionHash": "string",
@@ -2697,6 +2698,8 @@ export type FilterTopic = TEth.Hex | TEth.Hex[]
 
 /** log */
 export type Log = {
+    /** Unix timestamp in seconds, when supplied by the RPC. */
+    blockTimestamp?: number;
     /* removed */
     removed: boolean;
     /* log index */

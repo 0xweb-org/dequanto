@@ -1,4 +1,5 @@
 import { UTest } from 'atma-utest';
+import assert from 'assert';
 import { $rpc } from 'dequanto/rpc/$rpc'
 import { Rpc } from 'dequanto/rpc/Rpc';
 
@@ -14,6 +15,7 @@ UTest.create({
                 "transactionHash": "0x0000000000000000000000000000000000000000000000000000000000000012",
                 "blockHash": "0x0000000000000000000000000000000000000000000000000000000000000014",
                 "blockNumber": "0x3",
+                "blockTimestamp": "0x6553f100",
                 "address": "0x000000000000000000000000000000000000000a",
                 "data": "0x",
                 "topics": [
@@ -25,6 +27,7 @@ UTest.create({
         let arr = $rpc.deserialize(logsModel, returns.schemas['FilterResults'], returns.schemas);
         eq_(typeof arr[0].blockNumber, 'number');
         eq_(arr[0].blockNumber, 3);
+        assert.strictEqual(arr[0].blockTimestamp, 1_700_000_000);
 
         eq_(typeof arr[0].logIndex, 'number');
         eq_(arr[0].logIndex, 1);

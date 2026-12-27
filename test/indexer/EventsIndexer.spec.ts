@@ -53,6 +53,7 @@ UTest.create({
             eq_(item.topic0, item.log.topics[0]);
             eq_(item.log.address.toLowerCase(), contract.address.toLowerCase());
             eq_(item.blockNumber, item.log.blockNumber);
+            eq_(Number.isSafeInteger(item.blockTimestamp), true);
             eq_(item.logIndex, item.log.logIndex);
             eq_(item.transactionHash, item.log.transactionHash);
             eq_(item.address, item.log.address);

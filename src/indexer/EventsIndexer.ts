@@ -1,5 +1,6 @@
 import alot from 'alot';
 import memd from 'memd';
+import { BlockDateResolver } from 'dequanto/blocks/BlockDateResolver';
 import { ContractBase, TEventLogOptions } from 'dequanto/contracts/ContractBase';
 import { ContractCreationResolver } from 'dequanto/contracts/ContractCreationResolver';
 import { BlockchainExplorerFactory } from 'dequanto/explorer/BlockchainExplorerFactory';
@@ -332,6 +333,7 @@ export class EventsIndexer <TContract extends ContractBase> {
             blockRangeLimits: options.blockRangeLimits,
             params: options.params,
             onProgress: async chunk => {
+                await this.ensureBlockTimestamps(chunk.logs);
                 for (const log of chunk.logs) {
                     buffer.push(log);
                 }
@@ -356,6 +358,36 @@ export class EventsIndexer <TContract extends ContractBase> {
         await persist(range.toBlock);
     }
 
+    private async ensureBlockTimestamps(logs: ITxLogItem[]) {
+        if (logs.every(log => log.blockTimestamp != null)) {
+            return;
+        }
+        const timestamps = new Map<number, number>();
+        const missing = new Set<number>();
+        for (const log of logs) {
+            const timestamp = log.blockTimestamp ?? log.log?.blockTimestamp;
+            if (timestamp != null) {
+                timestamps.set(log.blockNumber, Number(timestamp));
+                missing.delete(log.blockNumber);
+            } else if (!timestamps.has(log.blockNumber)) {
+                missing.add(log.blockNumber);
+            }
+        }
+        if (missing.size > 0) {
+            const resolver = new BlockDateResolver(this.contract.client);
+            const resolved = await resolver.getTimestamps([...missing], { sampleEvery: 20 });
+            for (const block of resolved) {
+                if (!Number.isSafeInteger(block.timestamp)) {
+                    throw new Error(`Invalid timestamp for block ${block.number}`);
+                }
+                timestamps.set(block.number, block.timestamp);
+            }
+        }
+        for (const log of logs) {
+            log.blockTimestamp ??= timestamps.get(log.blockNumber);
+        }
+    }
+
     private async *getItemsFromStoreStream(filter: TStoreFilter, storage?: IStorageStreamOptions) {
         if (this.store.fetchStream == null) {
             const logs = await this.getItemsFromStore(filter);
@@ -370,7 +402,7 @@ export class EventsIndexer <TContract extends ContractBase> {
         }
         const { fromBlock, toBlock } = filter;
         for await (const items of this.store.fetchStream({ fromBlock, toBlock, ...storage })) {
-            yield this.selectLogs(items, filter);
+            yield await this.selectLogs(items, filter);
         }
     }
 
@@ -378,14 +410,17 @@ export class EventsIndexer <TContract extends ContractBase> {
         return this.selectLogs(await this.store.fetch(filter), filter);
     }
 
-    private selectLogs(items: TEventsIndexerItem[], filter: TStoreFilter) {
+    private async selectLogs(items: TEventsIndexerItem[], filter: TStoreFilter) {
         const topics = new Set(filter.events);
-        return items.filter(item => {
+        const logs = items.filter(item => {
             if (item.blockNumber < filter.fromBlock || item.blockNumber >= filter.toBlock || item.filterKey != filter.filterKey) {
                 return false;
             }
             return topics.has('*') || topics.has(item.topic0?.toLowerCase() ?? this.eventAbi.uniqueTopic(item.event));
         }).sort(compareLogs);
+        // Older cache files may predate blockTimestamp.
+        await this.ensureBlockTimestamps(logs);
+        return logs;
     }
 
     private resolveEvents(event: EventQuery<GetEventLogNames<TContract>>, params?: object) {

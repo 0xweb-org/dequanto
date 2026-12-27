@@ -17,7 +17,7 @@ async function fixture(results: (blocks: number, call: number) => number = () =>
         calls.push(size);
         const count = results(size, calls.length);
         return Array.from({ length: count }, (_, logIndex) => ({
-            blockNumber: from, logIndex, topics: [], data: '0x',
+            blockNumber: from, blockTimestamp: from * 12, logIndex, topics: [], data: '0x',
         })) as any;
     };
     const db = new EventsIndexer(new WETH(undefined, client, null), {

@@ -119,6 +119,8 @@ export namespace TEth {
         transactionHash: Hex
         blockHash: Hex
         blockNumber: number
+        /** Unix timestamp in seconds, when supplied by the RPC. */
+        blockTimestamp?: number
     }
 
     export interface AccessListItem {

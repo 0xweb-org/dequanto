@@ -29,6 +29,11 @@ const nftTransfer: TEth.Log = {
 };
 
 UTest.create({
+    'preserves RPC block timestamps on decoded and unknown events'() {
+        const log = { ...transfer, blockTimestamp: 1_700_000_000 };
+        assert.strictEqual($abi.decodeLog(log, [erc20]).blockTimestamp, log.blockTimestamp);
+        assert.strictEqual($abi.decodeLog(log, []).blockTimestamp, log.blockTimestamp);
+    },
     async 'routes pages and final logs through the same topic-specific ABI arrays'() {
         const other: TAbiItem = { type: 'event', name: 'Other', inputs: [] };
         const unknown = { ...transfer, topics: [] };

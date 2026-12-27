@@ -312,6 +312,7 @@ export namespace $abi {
         const metadata = {
             id: log.blockNumber * 100_000 + log.logIndex,
             blockNumber: log.blockNumber,
+            ...(log.blockTimestamp != null && { blockTimestamp: Number(log.blockTimestamp) }),
             logIndex: log.logIndex,
             transactionHash: log.transactionHash,
             address: log.address,

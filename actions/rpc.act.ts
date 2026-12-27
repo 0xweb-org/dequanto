@@ -395,6 +395,10 @@ class Generator {
             return schema;
         });
 
+        const log = combined.components.schemas.Log as ISchema.Object;
+        if (log?.properties) {
+            log.properties.blockTimestamp = { type: 'number', title: 'Unix timestamp in seconds, when supplied by the RPC.' };
+        }
         return combined;
     }
 
@@ -500,7 +504,8 @@ class Generator {
                 if (prop.title) {
                     str.push(`    /* ${prop.title} */`)
                 }
-                str.push(`    ${keyWrapped}: ${this.writeSchema(prop, ident + '    ')};`);
+                const optional = key === 'blockTimestamp' ? '?' : '';
+                str.push(`    ${keyWrapped}${optional}: ${this.writeSchema(prop, ident + '    ')};`);
             }
             if (schema.additionalProperties) {
                 let propType = 'any';
