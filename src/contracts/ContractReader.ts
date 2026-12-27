@@ -2,7 +2,7 @@ import di from 'a-di';
 import alot from 'alot';
 import { class_Dfr } from 'atma-utils';
 import type { TAbiItem } from 'dequanto/types/TAbi';
-import type { TLogsRangeProgress, Web3Client } from 'dequanto/clients/Web3Client';
+import type { TLogRangeLimits, TLogsRangeProgress, Web3Client } from 'dequanto/clients/Web3Client';
 import { EthWeb3Client } from 'dequanto/clients/EthWeb3Client';
 import { BlockDateResolver } from 'dequanto/blocks/BlockDateResolver';
 import { TAddress } from 'dequanto/models/TAddress';
@@ -20,7 +20,6 @@ import { $array } from 'dequanto/utils/$array';
 import { RpcTypes } from 'dequanto/rpc/Rpc';
 import { TEth } from 'dequanto/models/TEth';
 import { RpcContract, TRpcContractCall } from 'dequanto/rpc/RpcContract';
-import { WClient } from 'dequanto/clients/ClientPool';
 import { $traces } from 'dequanto/utils/$traces';
 import { $abiProvider } from 'dequanto/utils/$abiProvider';
 import { $date } from 'dequanto/utils/$date';
@@ -325,7 +324,7 @@ export class ContractReader implements IContractReader {
 
     async getLogs (filters: RpcTypes.Filter, options?: {
         streamed?: boolean
-        blockRangeLimits?: WClient['blockRangeLimits']
+        blockRangeLimits?: TLogRangeLimits
         onProgress? (info: TLogsRangeProgress<TEth.Log>)
     }) {
         return this.client.getPastLogs(filters, options);

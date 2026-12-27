@@ -4,8 +4,7 @@ import { IEventsIndexerStore, TEventsIndexerItem } from './interfaces'
 import { TAbiInput, TAbiItem } from 'dequanto/types/TAbi'
 import { ContractBase } from 'dequanto/contracts/ContractBase'
 import { ITxLogItem } from 'dequanto/txs/receipt/ITxLogItem'
-import { $date } from 'dequanto/utils/$date'
-import { JsonArrayMultiStore } from 'dequanto/json/JsonArrayMultiStore'
+import { JsonArrayMultiStore, IStorageStreamOptions } from 'dequanto/json/JsonArrayMultiStore'
 import { FsEventsStoreUtils } from './FsEventsStoreUtils'
 import { JsonArrayStore } from 'dequanto/json/JsonArrayStore'
 import { File } from 'atma-io'
@@ -33,10 +32,11 @@ export class FsEventsIndexerStore <T extends ContractBase> implements IEventsInd
             /** Relative final directory path to use as is for store files */
             path?: string
 
-            // Events are split into multiple files by block range
-            // Default ~1week
+            /** Explicit partition width for new stores. Overrides rangeSeconds. */
+            blocksPerFile?: number
+            /** Default ten minutes. Existing files retain their original width. */
             rangeSeconds?: number
-            // Default is taken from Web3Client
+            /** Average block duration in milliseconds. */
             blockTimeAvg?: number
 
             // Use a single file. Deprecated, used for migration only
@@ -44,10 +44,9 @@ export class FsEventsIndexerStore <T extends ContractBase> implements IEventsInd
         }
     }) {
         let client = contract.client;
-        let blockTimeAvg = options?.fs?.blockTimeAvg ?? client.options.blockTimeAvg;
-        let rangeSeconds = options?.fs?.rangeSeconds ?? $date.parseTimespan('1week',  {  get: 's' });
-
-        this.range = Math.floor(rangeSeconds / blockTimeAvg);
+        const blockTimeAvg = options.fs?.blockTimeAvg ?? client.blockTimeAvg ?? client.options?.blockTimeAvg;
+        const seconds = options.fs?.rangeSeconds ?? 600;
+        this.range = options.fs?.blocksPerFile ?? Math.max(1, Math.floor(seconds * 1_000 / blockTimeAvg));
         this.abi = new EventAbiIndex(this.contract.abi);
 
         let path = FsEventsStoreUtils.getDirectory(contract, {
@@ -63,6 +62,7 @@ export class FsEventsIndexerStore <T extends ContractBase> implements IEventsInd
             map: x => this.map(x),
             serialize: x => this.serialize(x),
             groupKey: x => x.blockNumber,
+            compare: (a, b) => a.blockNumber - b.blockNumber || a.logIndex - b.logIndex,
             groupSize: this.range
         });
 
@@ -90,6 +90,12 @@ export class FsEventsIndexerStore <T extends ContractBase> implements IEventsInd
                 to: filter?.toBlock
             }
         });
+    }
+
+    fetchStream(options?: IStorageStreamOptions & { fromBlock?: number, toBlock?: number }) {
+        return this.store.fetchStream({
+            groupKey: { from: options?.fromBlock, to: options?.toBlock }
+        }, options);
     }
 
     async merge (store: IEventsIndexerStore) {
@@ -125,9 +131,11 @@ export class FsEventsIndexerStore <T extends ContractBase> implements IEventsInd
             topic0,
             blockNumber,
             logIndex,
-            arguments: abi.inputs.map(input => {
-                return x.params[input.name];
-            })
+            arguments: (abi.inputs ?? []).map(input => ({
+                name: input.name,
+                value: x.params[input.name],
+                indexed: input.indexed === true,
+            }))
         };
     }
     private serialize (x: ITxLogItem<any>) {

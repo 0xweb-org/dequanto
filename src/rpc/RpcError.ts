@@ -56,7 +56,7 @@ function getRpcHost(endpoint?: string): string | undefined {
 }
 
 /** Strip endpoint paths and queries, then discard any appended request or credential dump. */
-function sanitizeRpcMessage(message: unknown): string {
+export function sanitizeRpcMessage(message: unknown): string {
     if (typeof message !== 'string') {
         return '';
     }

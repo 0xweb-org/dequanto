@@ -1,3 +1,4 @@
+import type { IStorageStreamOptions } from 'dequanto/json/JsonArrayMultiStore'
 import { ITxLogItem } from 'dequanto/txs/receipt/ITxLogItem'
 
 export type TEventsIndexerItem = ITxLogItem<any> & {
@@ -20,6 +21,12 @@ export interface IEventsIndexerStore {
         fromBlock?: number
         toBlock?: number
     }): Promise<TEventsIndexerItem[]>
+
+    /** Ordered batches over [fromBlock, toBlock). */
+    fetchStream?(options?: IStorageStreamOptions & {
+        fromBlock?: number
+        toBlock?: number
+    }): AsyncIterable<TEventsIndexerItem[]>
 
     merge (store: IEventsIndexerStore): Promise<any>
 }

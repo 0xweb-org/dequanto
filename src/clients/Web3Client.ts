@@ -576,20 +576,15 @@ export abstract class Web3Client implements IWeb3Client {
          */
         streamed?: boolean
         /**
-         * Overrides the default block range limits for all underlying RPC clients. Otherwise, the config will be used or
-         * the RPC exception will be parsed
+         * Query-specific page sizing. Provider block limits still apply.
          */
-        blockRangeLimits?: WClient['blockRangeLimits']
+        blockRangeLimits?: TLogRangeLimits
 
         /**
          * When loading in batches, the callback will be called with fetched and parsed logs on each iteration
          */
         onProgress? (info: TLogsRangeProgress<TEth.Log>): void
     }): Promise<TEth.Log[]> {
-
-        if (options?.blockRangeLimits?.blocks != null) {
-            this.pool.MINIMUM_BLOCK_RANGE = Math.min(this.pool.MINIMUM_BLOCK_RANGE, options.blockRangeLimits.blocks);
-        }
 
         // Ensure numbers, bigints, and bools are in HEX
         filter.topics = filter.topics?.map(mix => {
@@ -616,7 +611,7 @@ export abstract class Web3Client implements IWeb3Client {
 
         let logs = await RangeWorker.fetchWithLimits(this, filter, {
             maxBlockRange: MAX,
-            maxResultCount: null,
+            nextBlockRange: options?.blockRangeLimits?.nextBlockRange,
         }, {
             fromBlock,
             toBlock
@@ -664,6 +659,11 @@ export abstract class Web3Client implements IWeb3Client {
     }
 }
 
+export type TLogRangeLimits = WClient['blockRangeLimits'] & {
+    /** Called initially without a page, then after each successful page, including the final one. */
+    nextBlockRange?: (previous?: { blocks: number, results: number }) => number
+}
+
 export type TLogsRangeProgress<TLogParsed> = {
     logs: TLogParsed[]
 
@@ -684,13 +684,15 @@ export type TLogsRangeProgress<TLogParsed> = {
 }
 
 namespace RangeWorker {
-
-
+    type Limits = {
+        maxBlockRange?: number
+        nextBlockRange?: TLogRangeLimits['nextBlockRange']
+    };
 
     export async function fetchWithLimits(
         client: Web3Client,
         filter: RpcTypes.Filter,
-        limits: { maxBlockRange?: number, maxResultCount?: number },
+        limits: Limits,
         ranges: { fromBlock: number, toBlock: number },
         options?: {
             streamed?: boolean
@@ -717,12 +719,17 @@ namespace RangeWorker {
         };
         let nodeStats = Date.now();
         let loadedCount = 0;
+        let requested = limits.nextBlockRange?.();
         while (cursor < toBlock) {
-
+            const size = requested ?? toBlock - cursor;
+            if (!Number.isSafeInteger(size) || size < 1) {
+                throw new Error('Expected a positive integer block range');
+            }
             let paged = await fetchPaged(client, filter, {
                 fromBlock: cursor,
-                toBlock: toBlock,
+                toBlock: Math.min(toBlock, cursor + size),
             }, limits);
+            requested = limits.nextBlockRange?.({ blocks: paged.range.count, results: paged.result.length });
 
             if (logs != null) {
                 logs.push(...paged.result);
@@ -776,7 +783,7 @@ namespace RangeWorker {
         client: Web3Client,
         filter: RpcTypes.Filter,
         range: { fromBlock: number, toBlock: number },
-        knownLimits: { maxBlockRange?: number, maxResultCount?: number }
+        knownLimits: Limits
     ): Promise<{
         result: RpcTypes.FilterResults
         range: {
@@ -787,7 +794,7 @@ namespace RangeWorker {
     }> {
 
         let currentWClient: WClient;
-        let blockRange = range.toBlock - range.fromBlock;
+        let blockRange = Math.min(range.toBlock - range.fromBlock, knownLimits.maxBlockRange ?? Infinity);
         try {
 
             let result = await client.pool.call(async (wClient) => {
@@ -796,7 +803,6 @@ namespace RangeWorker {
                 blockRange = Math.min(
                     blockRange,
                     currentWClient.blockRangeLimits.blocks ?? Infinity,
-                    knownLimits?.maxBlockRange ?? Infinity,
                 );
 
                 let fromBlock = range.fromBlock;
@@ -824,47 +830,31 @@ namespace RangeWorker {
                 throw error;
             }
 
-            /**
-             * The query returned more than 10,000 results
-             */
-            $logger.log(`Range worker request: ${range.fromBlock}-${range.toBlock}. ${error.message.trim()}. Current range: ${ blockRange }`);
-
-            let matchCountLimit = /(?<count>\d+) results/.exec(error.message);
-            if (matchCountLimit) {
-                let count = Number(matchCountLimit.groups.count);
-                let newRange = $require.gt(Math.floor(blockRange * 0.8), 0, `NewRange is 0`);
-                currentWClient.updateBlockRangeInfo({
-                    blocks: newRange,
-                    results: count,
-                });
-                return fetchPaged(client, filter, range, knownLimits);
+            const message = error.message ?? '';
+            if (blockRange <= 1 || /rate limit|too many requests/i.test(message)) {
+                throw error;
             }
-
-            let maxRangeMatch = /\b(?<maxRange>\d{2,})\b/.exec(error.message)?.groups?.maxRange;
-            if (maxRangeMatch && knownLimits.maxBlockRange == null) {
-                // Handle an unknown range; otherwise, throw
-                let rangeLimit = Number(maxRangeMatch);
-                let currentRangeLimit = currentWClient.blockRangeLimits.blocks;
-                if (currentRangeLimit <= rangeLimit) {
-                    rangeLimit = Math.floor(currentRangeLimit * .9);
+            const results = /(\d[\d,]*)\s+(?:results|logs)\b/i.exec(message);
+            const blocks = /(\d[\d,]*)\s+blocks?\b/i.exec(message);
+            if (!results && !blocks && !/\b(range|limit)\b|too many (results|logs)|response size/i.test(message)) {
+                throw error;
+            }
+            // Only explicit provider limits are shared. A dense query must not shrink other queries.
+            let retry = Math.floor(blockRange / 2);
+            const maxBlocks = Number(blocks?.[1].replace(/,/g, ''));
+            if (results) {
+                const count = Number(results[1].replace(/,/g, ''));
+                if (count > 0) {
+                    currentWClient.updateBlockRangeInfo({ results: count });
                 }
-
-                currentWClient.updateBlockRangeInfo({ blocks: rangeLimit });
-                return fetchPaged(client, filter, range, knownLimits);
+            } else if (maxBlocks > 0 && maxBlocks < blockRange) {
+                retry = maxBlocks;
+                currentWClient.updateBlockRangeInfo({ blocks: maxBlocks });
             }
-            if (/\b(range|limit)\b/.test(error.message)) {
-                // Generic "block range is too wide" or "limit exceeded" error
-                let newRange = $require.gt(Math.floor(blockRange * 0.8), 0, `NewRange is 0`);
-                currentWClient.updateBlockRangeInfo({
-                    blocks: newRange
-                });
-                return fetchPaged(client, filter, range, knownLimits);
+            if (knownLimits.nextBlockRange == null) {
+                knownLimits.maxBlockRange = retry;
             }
-
-            currentWClient.updateBlockRangeInfo({
-                blocks: 0
-            });
-            return fetchPaged(client, filter, range, knownLimits);
+            return fetchPaged(client, filter, { fromBlock: range.fromBlock, toBlock: range.fromBlock + retry }, knownLimits);
         }
     }
 }

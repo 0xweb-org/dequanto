@@ -577,14 +577,16 @@ export class ClientPool {
             : available;
 
         if (opts?.blockRangeCount != null) {
-            let upperThreshold = alot(arr).max(x => x.blockRangeLimits.blocks) * .5;
+            const largest = alot(arr).max(x => x.blockRangeLimits.blocks);
+            const minimum = Math.min(this.MINIMUM_BLOCK_RANGE, opts.blockRangeCount, largest);
+            const upperThreshold = largest * .5;
             arr = arr.filter(x => {
                 let blocks = x.blockRangeLimits.blocks;
                 if (blocks == null) {
                     // The block limit is not known yet
                     return true;
                 }
-                if (blocks < this.MINIMUM_BLOCK_RANGE) {
+                if (blocks <= 0 || blocks < minimum) {
                     // Could not load the minimum number of blocks
                     return false;
                 }

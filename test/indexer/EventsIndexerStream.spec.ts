@@ -53,8 +53,12 @@ UTest.create({
         eq_(advanced, false);
     },
 
-    async 'finishes when the producer returns without emitting a page'() {
+    async 'reports completion once when the producer returns without emitting a page'() {
         let stream = createStream(async () => {});
+        const page = await stream.next();
+        eq_(page.value.completed, true);
+        deepEq_(page.value.blocks, { total: 3, loaded: 3 });
+        deepEq_(page.value.logs, []);
         eq_((await stream.next()).done, true);
     }
 });

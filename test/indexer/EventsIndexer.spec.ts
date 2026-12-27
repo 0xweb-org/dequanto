@@ -2,7 +2,6 @@ import { UTest } from 'atma-utest';
 import alot from 'alot';
 import { HardhatProvider } from 'dequanto/hardhat/HardhatProvider';
 import { EventsIndexer } from 'dequanto/indexer/EventsIndexer';
-import type { TEventsIndexerItem } from 'dequanto/indexer/storage/interfaces';
 import { $date } from 'dequanto/utils/$date';
 import { $promise } from 'dequanto/utils/$promise';
 import { $contract } from 'dequanto/utils/$contract';
@@ -66,8 +65,7 @@ UTest.create({
             eq_(page.latestBlock, logs[1].log.blockNumber);
             reloaded.push(...page.logs);
         }
-        // JSON omits the indexer's undefined filterKey on wildcard scans.
-        deepEq_(reloaded, logs.map(({ filterKey, ...item }: TEventsIndexerItem) => item));
+        deepEq_(reloaded, logs);
     },
     async 'fetch events' () {
 
@@ -84,7 +82,7 @@ UTest.create({
             name: 'FooTest',
             fs: {
                 directory: FS_DIR,
-                blockTimeAvg: 1,
+                blocksPerFile: WEEK_SECONDS,
             }
         });
         let { logs } = await indexer.getPastLogs('Number');
@@ -262,7 +260,7 @@ UTest.create({
             name: 'FooTest',
             fs: {
                 directory: FS_DIR,
-                blockTimeAvg: 1,
+                blocksPerFile: WEEK_SECONDS,
             }
         });
 
@@ -329,7 +327,7 @@ UTest.create({
             name: 'FooTestRanges',
             fs: {
                 directory: FS_DIR,
-                blockTimeAvg: 1,
+                blocksPerFile: WEEK_SECONDS,
             }
         });
 
@@ -454,8 +452,10 @@ UTest.create({
             for await (let chunk of await indexer.getPastLogsStream(['Number'])) {
                 logs.push(...chunk.logs);
 
-                eq_(chunk.infos.cached, 2);
-                eq_(chunk.infos.fetched, 3);
+                if (chunk.completed) {
+                    eq_(chunk.infos.cached, 2);
+                    eq_(chunk.infos.fetched, 3);
+                }
             }
 
             eq_(logs.length, 5);
@@ -502,8 +502,10 @@ UTest.create({
             logs.length = 0;
             for await (let chunk of await indexer.getPastLogsStream(['Number'])) {
                 logs.push(...chunk.logs);
-                eq_(chunk.infos.cached, 4);
-                eq_(chunk.infos.fetched, 1);
+                if (chunk.completed) {
+                    eq_(chunk.infos.cached, 4);
+                    eq_(chunk.infos.fetched, 1);
+                }
             }
             eq_(logs.length, 5);
             eq_(logs[0].params.num, numbers[0]);

@@ -39,10 +39,12 @@ export namespace $abiCoder {
             return decodeSingle(types, hex, opts)
         }
         let coder = new AbiCoder();
-        let arr = coder.decode(types, hex, opts);
-        return arr.map((x, i) => {
-            return unwrap(types[i] as TAbiInput, x);
-        });
+        return unwrapValues(types, coder.decode(types, hex, opts));
+    }
+
+    /** Apply named tuple conversion to already decoded positional values. */
+    export function unwrapValues(types: TAbiType[], values: any[]): any[] {
+        return values.map((value, i) => unwrap(types[i] as TAbiInput, value));
     }
     export function decodeSingle(type: TAbiType, hex: string, opts?: TDecodeOptions): any {
         type = normalizeType(type);

@@ -1,6 +1,8 @@
 import { UTest } from 'atma-utest';
 import assert from 'assert';
 import { $abi } from 'dequanto/abi/$abi';
+import { $abiCoder } from 'dequanto/abi/$abiCoder';
+import { ContractBase } from 'dequanto/contracts/ContractBase';
 import { TEth } from 'dequanto/models/TEth';
 import { TAbiItem } from 'dequanto/types/TAbi';
 
@@ -27,6 +29,71 @@ const nftTransfer: TEth.Log = {
 };
 
 UTest.create({
+    async 'routes pages and final logs through the same topic-specific ABI arrays'() {
+        const other: TAbiItem = { type: 'event', name: 'Other', inputs: [] };
+        const unknown = { ...transfer, topics: [] };
+        const topic = transfer.topics[0].toUpperCase().replace('0X', '0x') as TEth.Hex;
+        const logs = [{ ...transfer, topics: [topic, ...transfer.topics.slice(1)] }, nftTransfer, unknown];
+        const candidates: TAbiItem[][] = [];
+        class Fixture extends ContractBase {
+            Types: any;
+            abi = [erc20, other, erc721];
+            protected $decodeLog(log: TEth.Log, abis: TAbiItem[]) {
+                candidates.push(abis);
+                return super.$decodeLog(log, abis);
+            }
+        }
+        const client = {
+            async getPastLogs(filters, options) {
+                await options.onProgress({ paged: logs });
+                return options.streamed ? undefined : logs;
+            },
+        };
+        const contract = new Fixture(null, client as any, null);
+        let page;
+        const result = await contract.$getPastLogsParsed(['*'], {
+            onProgress(info) {
+                page = info.paged;
+            },
+        });
+        deepEq_(result, page);
+        eq_(result[0].topic0, topic);
+        eq_(result[1].params.tokenId, 123n);
+        eq_(result[2].event, '<unknown>');
+        eq_(result[2].log, unknown);
+        deepEq_(candidates[0], [erc20, erc721]);
+        deepEq_(candidates[2], []);
+        assert.strictEqual(candidates[0], candidates[1]);
+        assert.strictEqual(candidates[0], candidates[3]);
+
+        candidates.length = 0;
+        await contract.$getPastLogsParsed(erc721, { streamed: true, onProgress() {} });
+        deepEq_(candidates[0], [erc721]);
+        candidates.length = 0;
+        await contract.$getPastLogsParsed('Other');
+        deepEq_(candidates[0], []);
+    },
+    'shares the candidate index across lookup and decoding only for the same ABI array'() {
+        let reads = 0;
+        const other: TAbiItem = {
+            type: 'event', inputs: [],
+            get name() {
+                reads++;
+                return 'Other';
+            },
+        };
+        const abis = [other, erc20];
+        eq_($abi.findAbiForLog(transfer, abis), erc20);
+        const initial = reads;
+        assert.ok(initial > 0);
+        eq_($abi.decodeLog(transfer, abis).params.amount, 123n);
+        eq_(reads, initial);
+
+        const renamed = { ...erc20, inputs: erc20.inputs.map(x => ({ ...x, name: x.name + '_' })) };
+        deepEq_($abi.decodeLog(transfer, [renamed]).params, { from_: from, to_: to, amount_: 123n });
+        abis.push(erc721);
+        eq_($abi.findAbiForLog(nftTransfer, abis), erc721);
+    },
     'selects exact ERC20 and ERC721 layouts in either order'() {
         for (const abis of [[erc20, erc721], [erc721, erc20]]) {
             eq_($abi.findAbiForLog(transfer, abis), erc20);
@@ -94,6 +161,10 @@ UTest.create({
         const log = { ...transfer, data: $abi.encode('uint256', 1n << 200n) };
         for (const abis of [[bad, erc721], [erc721, bad]]) {
             eq_($abi.findAbiForLog(log, abis), erc721);
+            // Same topic and count, but this payload validates the exact layout.
+            eq_($abi.findAbiForLog(transfer, abis), bad);
+            eq_($abi.decodeLog(log, abis).params.tokenId, 1n << 200n);
+            assert.throws(() => $abi.decodeLog({ ...log, data: '0x' }, abis), /No event ABI layout/);
         }
     },
     'does not try removing an earlier indexed argument'() {
@@ -125,6 +196,38 @@ UTest.create({
             const hash = `0x${'ab'.repeat(32)}` as TEth.Hex;
             const log = { ...transfer, topics: [$abi.getSelectorFromAbi(abi), hash] };
             deepEq_($abi.decodeLog(log, [abi]).params, { reference: hash, value: 123n });
+        }
+    },
+    'matches the ABI coder for primitive topics and multi-word data'() {
+        const inputs = ['address', 'uint256', 'bool', 'bytes32'].map(type => ({ type, name: type }));
+        const address = '0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2';
+        const hash = '0x' + 'ab'.repeat(32);
+        for (const values of [[address, 0n, false, hash], [address, (1n << 256n) - 1n, true, hash]]) {
+            const data = $abiCoder.encode(inputs, values);
+            const expected = $abiCoder.decode(inputs, data);
+            const abi: TAbiItem = { type: 'event', name: 'Words', inputs };
+            const topic = $abi.getSelectorFromAbi(abi);
+            const log = { ...transfer, topics: [topic], data: ('0x' + data.slice(2).toUpperCase()) as TEth.Hex };
+            deepEq_($abi.decodeLog(log, [abi]).arguments.map(x => x.value), expected);
+
+            const indexed = { ...abi, anonymous: true, inputs: inputs.map(x => ({ ...x, indexed: true })) };
+            const topics = inputs.map((input, i) => $abiCoder.encode([input], [values[i]]));
+            deepEq_($abi.decodeLog({ ...log, topics, data: '0x' }, indexed).arguments.map(x => x.value), expected);
+        }
+    },
+    'rejects non-canonical primitive words including cached addresses with invalid padding'() {
+        const invalid = [
+            { type: 'address', value: (1n << 160n) + BigInt(from) },
+            { type: 'bool', value: 2n },
+            { type: 'bool', value: (1n << 255n) + 1n },
+        ];
+        $abi.decodeLog(transfer, erc20);
+        for (const { type, value } of invalid) {
+            const abi: TAbiItem = { type: 'event', name: 'Word', inputs: [{ name: 'value', type, indexed: true }] };
+            const topic = $abi.getSelectorFromAbi(abi);
+            const word = $abi.encode('uint256', value);
+            assert.throws(() => $abi.decodeLog({ ...transfer, topics: [topic, word], data: '0x' }, [abi]));
+            assert.throws(() => $abi.decodeLog({ ...transfer, topics: [topic], data: word }, [abi]));
         }
     },
     'rejects invalid dynamic offsets and padding'() {

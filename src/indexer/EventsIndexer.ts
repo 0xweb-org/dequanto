@@ -4,7 +4,7 @@ import { ContractBase, TEventLogOptions } from 'dequanto/contracts/ContractBase'
 import { ContractCreationResolver } from 'dequanto/contracts/ContractCreationResolver';
 import { BlockchainExplorerFactory } from 'dequanto/explorer/BlockchainExplorerFactory';
 import { ITxLogItem } from 'dequanto/txs/receipt/ITxLogItem';
-import { $date } from 'dequanto/utils/$date';
+import type { IStorageStreamOptions } from 'dequanto/json/JsonArrayMultiStore';
 import { $require } from 'dequanto/utils/$require';
 import { TAddress } from 'dequanto/models/TAddress';
 import { IEventsIndexerMetaStore, IEventsIndexerStore, TEventsIndexerItem, TEventsIndexerMeta } from './storage/interfaces';
@@ -12,7 +12,7 @@ import { FsEventsIndexerStore } from './storage/FsEventsIndexerStore';
 import { FsEventsMetaStore } from './storage/FsEventsMetaStore';
 import { class_Dfr } from 'atma-utils';
 import { TLogsRangeProgress } from 'dequanto/clients/Web3Client';
-import { WClient } from 'dequanto/clients/ClientPool';
+import { EventRangeBalancer, EventRangeLimits } from './EventRangeBalancer';
 import { TEth } from 'dequanto/models/TEth';
 import { l } from 'dequanto/utils/$logger';
 import { PackedRanges } from 'dequanto/class/PackedRanges';
@@ -36,25 +36,21 @@ export class EventsIndexer <TContract extends ContractBase> {
             /** Used as the base directory. Later, the contract name and address hash are appended */
             directory?: string
 
-            /** Events are split into multiple files by block range */
-            // @default ~1week
+            /** Partition width for new stores. Overrides rangeSeconds. */
+            blocksPerFile?: number
+            /** Default ten minutes. Existing stores keep their original partitions. */
             rangeSeconds?: number
-            // @default Taken from Web3Client
+            /** Average block duration in milliseconds. Defaults to the client's value. */
             blockTimeAvg?: number
         }
     }) {
-        let client = contract.client;
         this.eventAbi = new EventAbiIndex(contract.abi);
 
         this.store = options?.store ?? new FsEventsIndexerStore(contract, {
             addresses: this.options.addresses,
             name: this.options.name,
             initialBlockNumber: this.options.initialBlockNumber,
-            fs: {
-                directory: options?.fs?.directory,
-                rangeSeconds: options?.fs?.rangeSeconds ?? $date.parseTimespan('1week', { get: 's' }),
-                blockTimeAvg: options?.fs?.blockTimeAvg ?? client.blockTimeAvg
-            }
+            fs: options?.fs
         });
 
         this.storeMeta = options?.storeMeta ?? new FsEventsMetaStore(contract, {
@@ -87,6 +83,7 @@ export class EventsIndexer <TContract extends ContractBase> {
         filter?: {
             fromBlock?: number
             toBlock?: number
+            blockRangeLimits?: EventRangeLimits
             /** Filters indexed arguments only. The query must resolve to one concrete event. */
             params?: Partial<TContract['Types']['Events'][TLogName]['outputParams']>
         }
@@ -107,7 +104,8 @@ export class EventsIndexer <TContract extends ContractBase> {
             fromBlock,
             filterKey
         });
-        let { logs, infos } = await this.getPastLogsRanges(ranges, events, toBlock, fromBlock, {
+        let { logs, infos } = await this.getPastLogsRanges(ranges, events, toBlock, {
+            blockRangeLimits: filter?.blockRangeLimits,
             params: filter?.params as any
         });
         return {
@@ -116,7 +114,12 @@ export class EventsIndexer <TContract extends ContractBase> {
         };
     }
 
-    /** Accepts the same names, canonical signatures and wildcard as getPastLogs. */
+    /**
+     * Streams cached files and missing RPC pages in block and log order.
+     * Storage defaults to three concurrent reads and one batch per file. Splitting
+     * batches limits delivery size, but each file is still decoded in full.
+     * Stores implementing only fetch() materialize each requested cache interval.
+     */
     async * getPastLogsStream <
         TLogName extends GetEventLogNames<TContract>,
     > (
@@ -126,7 +129,9 @@ export class EventsIndexer <TContract extends ContractBase> {
             fromBlock?: number
             // Includes block
             toBlock?: number
-            blockRangeLimits?: WClient['blockRangeLimits']
+            blockRangeLimits?: EventRangeLimits
+            /** Filesystem prefetch and batch limits, independent of RPC pagination. */
+            storage?: IStorageStreamOptions
             /** Filters indexed arguments only. The event query must resolve to one concrete event. */
             params?: Partial<TContract['Types']['Events'][TLogName]['outputParams']>
         },
@@ -151,10 +156,11 @@ export class EventsIndexer <TContract extends ContractBase> {
         let dfrInner = new class_Dfr<any>();
         let dfrOuter = new class_Dfr<any>();
 
-        let producer = this.getPastLogsRanges(ranges, events, toBlock, fromBlock, {
+        let producer = this.getPastLogsRanges(ranges, events, toBlock, {
             params: options?.params,
             blockRangeLimits: options?.blockRangeLimits,
             streamed: true,
+            storage: options?.storage,
             async onProgress (info) {
                 dfrInner.resolve(info);
                 await dfrOuter;
@@ -234,246 +240,154 @@ export class EventsIndexer <TContract extends ContractBase> {
             .filter(x => x.filterKey == opts?.filterKey)
             .toDictionary(x => this.eventAbi.uniqueTopic(x.event) ?? x.event, x => x);
 
-        let logsMeta = await alot(events).mapAsync(async event => {
-            let lastBlock = eventsBlock[event]?.lastBlock ?? initialBlockNumber ?? await this.getInitialBlockNumber();
-            let ranges = eventsBlock[event]?.ranges ?? [];
-            return {
-                event: event,
-                lastBlock: lastBlock,
-                ranges: ranges,
-                filterKey: opts?.filterKey
-            };
-        }).toArrayAsync();
-
-        let intersactionRange = PackedRanges.intersection(logsMeta.map(x => x.ranges));
-        let rangesToLoad = PackedRanges.subtract([[fromBlock, toBlock]], intersactionRange);
-
-        let ranges = rangesToLoad.map(([from, to]) => {
-            return {
-                fromBlock: from,
-                toBlock: to,
-                events: events,
-                filterKey: opts?.filterKey
-            } as TRange
-        });
-
-        return {
-            fromBlock,
-            load: ranges,
-            current: logsMeta,
-        };
+        const logsMeta = events.map(event => ({
+            event,
+            lastBlock: eventsBlock[event]?.lastBlock ?? fromBlock - 1,
+            ranges: eventsBlock[event]?.ranges ?? [],
+            filterKey: opts.filterKey,
+        }));
+        return { fromBlock, plan: planRanges(logsMeta, fromBlock, toBlock), current: logsMeta };
     }
-    /**
-     * Saves indexed logs every two minutes.
-     */
-    private async getPastLogsRanges (ranges: TRangeLoader, events: string[], toBlock: number, fromBlock?: number, options?: TEventLogOptions<any>) {
-        const PERSIST_INTERVAL = $date.parseTimespan('2min');
-        // Save indexed logs every 10k logs
-        const PERSIST_COUNT = 10_000;
 
-        fromBlock ??= ranges.fromBlock ?? 0;
+    private async getPastLogsRanges (
+        ranges: TRangeLoader, events: string[], toBlock: number, options: TLoadOptions
+    ) {
+        const fromBlock = ranges.fromBlock;
+        const total = toBlock - fromBlock + 1;
+        const started = Date.now();
+        const infos = { cached: 0, fetched: 0 };
+        const balancer = new EventRangeBalancer(options.blockRangeLimits);
+        const filterKey = this.getFilterKey(options.params);
 
-        let time = Date.now();
-        let contract = this.contract;
-        let buffer = [] as ITxLogItem<any>[];
-        let isStreamed = options?.streamed ?? false;
-        let infos = {
-            cached: 0,
-            fetched: 0,
+        const report: ReportPage = async (logs, latestBlock, cached, completed) => {
+            infos.cached += cached;
+            infos.fetched += logs.length - cached;
+            const loaded = latestBlock - fromBlock + 1;
+            const blocksPerSecond = loaded * 1_000 / Math.max(1, Date.now() - started);
+            await options.onProgress({
+                logs, paged: logs, latestBlock, completed,
+                blocks: { loaded, total },
+                blocksPerSecond,
+                timeLeftSeconds: blocksPerSecond > 0 ? (total - loaded) / blocksPerSecond : 0,
+                infos: { ...infos },
+            });
         };
 
-        let cachedStreamedBuffer = [];
-        if (isStreamed && typeof options?.onProgress === 'function') {
-            cachedStreamedBuffer = await this.getItemsFromStore({
-                fromBlock: fromBlock,
-                toBlock: toBlock + 1,
-                events,
-                params: options?.params,
-            });
-            // A combined query refetches all selected topics where any coverage is missing.
-            cachedStreamedBuffer = cachedStreamedBuffer.filter(log => !ranges.load.some(range =>
-                range.fromBlock <= log.blockNumber && log.blockNumber <= range.toBlock
-            ));
-            infos.cached = cachedStreamedBuffer.length;
-            // Note: we do not emit progress right away to preserve order in the progress callback
-            // Consider: we have blocks [100-150] in cache
-            // Requesting range: [50-200]
-            // Later we fetch [50-100) and (150-200]
-            // The cached response will be inserted after block 100 to keep a consistent order
-            // if (arr?.length > 0) {
-            //     let lastBlock = arr[arr.length - 1].blockNumber;
-            //     await options.onProgress({
-            //         logs: arr,
-            //         paged: arr,
-            //         completed: false,
-            //         blocksPerSecond: 0,
-            //         blocks: { total: 0, loaded: 0 },
-            //         timeLeftSeconds: 0,
-            //         latestBlock: lastBlock
-            //     });
-            // }
-        }
-
-        let bufferCount = 0;
-        let savedCount = 0;
-        let onProgressCount = 0;
-        let nodeStats = Date.now();
-        let uniqueCount = 0;
-        let unique = {};
-
-        for (let i = 0; i < ranges.load.length; i++) {
-            let range = ranges.load[i];
-            let { fromBlock, toBlock, events: rangeEvents } = range;
-
-            let query = rangeEvents?.length > 0 ? rangeEvents : events;
-            let fetchOptions: TEventLogOptions<any> = {
-                streamed: options?.streamed,
-                addresses: this.options.addresses,
-                fromBlock: fromBlock,
-                toBlock: toBlock,
-                blockRangeLimits: options?.blockRangeLimits,
-                params: options?.params,
-                onProgress: async chunk => {
-                    onProgressCount++;
-
-                    buffer.push(...chunk.logs);
-                    bufferCount += chunk.logs.length;
-                    infos.fetched += chunk.logs.length;
-
-                    for (let log of chunk.logs) {
-                        let key = log.id + '';
-                        if (key in unique) {
-                            uniqueCount += 1;
-                        }
-                        unique[key] = 1;
-                    }
-
-                    let lastNodeStats = Date.now() - nodeStats;
-                    if (lastNodeStats > 10 * 1000) {
-                        nodeStats = Date.now();
-
-                        l`OnProgressCalled cyan<${ onProgressCount}> BufferCount cyan<${bufferCount}> SavedCount cyan<${savedCount}> Unique `
-                    }
-
-                    let isCompleted = i < ranges.load.length - 1
-                        ? false
-                        : chunk.completed;
-
-                    let now = Date.now();
-
-                    let shouldPersist = isCompleted === true;
-                    let shouldTimePersist = now - time >= PERSIST_INTERVAL;
-                    let shouldCountPersist = buffer.length >= PERSIST_COUNT;
-
-                    if (buffer.length > 0 && (shouldPersist || shouldTimePersist || shouldCountPersist)) {
-                        let arr = buffer.slice();
-                        buffer = [];
-                        time = now;
-                        savedCount += arr.length;
-                        await this.upsert(arr, events, ranges, fromBlock, chunk.latestBlock, options);
-                    }
-
-                    if (options?.onProgress) {
-                        // completed must be set to true only when the last range completes
-                        chunk.completed = isCompleted;
-                        if (cachedStreamedBuffer.length > 0) {
-                            if (chunk.logs.length > 0) {
-                                // Preserve log order in the progress callback:
-                                // Insert cached.blockNumber < fetched.blockNumber first
-                                let [ first ] = chunk.logs;
-                                let i = 0;
-                                for (; i < cachedStreamedBuffer.length; i++) {
-                                    let x = cachedStreamedBuffer[i];
-                                    if (x.blockNumber > first.blockNumber) {
-                                        break;
-                                    }
-                                }
-                                if (i > 0) {
-                                    let before = cachedStreamedBuffer.splice(0, i);
-                                    chunk.logs = before.concat(chunk.logs);
-                                }
-                            }
-                            if (isCompleted) {
-                                // Insert everything left from cache
-                                chunk.logs = chunk.logs.concat(cachedStreamedBuffer);
-                                cachedStreamedBuffer = [];
-                            }
-                        }
-                        await options.onProgress({
-                            ...chunk,
-                            infos,
-                        });
-                    }
+        for (const range of ranges.plan) {
+            const filter = { fromBlock: range.fromBlock, toBlock: range.toBlock + 1, events: range.cached, filterKey };
+            const cache = options.streamed && range.cached.length > 0
+                ? new CachedLogCursor(this.getItemsFromStoreStream(filter, options.storage))
+                : null;
+            const consume = async (logs: TEventsIndexerItem[], end: number, completed: boolean) => {
+                if (!options.streamed) {
+                    infos.fetched += logs.length;
+                    return;
+                }
+                logs.sort(compareLogs);
+                const final = completed && end === toBlock;
+                if (cache == null) {
+                    await report(logs, end, 0, final);
+                } else {
+                    await cache.mergePage(logs, end, final, report);
                 }
             };
-            if (query[0] === '*') {
-                await contract.getPastLogs(query, fetchOptions);
-            } else {
-                await contract.$getPastLogsParsed(query.map(topic => this.eventAbi.byTopic.get(topic)), fetchOptions);
-            }
-
-            if (buffer.length > 0) {
-                await this.upsert(buffer, events, ranges, fromBlock, toBlock, options);
+            try {
+                if (range.missing.length === 0) {
+                    await consume([], range.toBlock, true);
+                } else {
+                    await this.fetchRange(range, ranges, {
+                        ...options,
+                        blockRangeLimits: balancer.forTopics(range.missing),
+                    }, consume);
+                }
+            } finally {
+                await cache?.close();
             }
         }
 
-        // Upsert final state. If the buffer is empty, we still persist the "toBlock" value and ranges
-        await this.upsert(buffer, events, ranges, fromBlock, toBlock, options);
-
-        if (isStreamed && typeof options?.onProgress === 'function' && (cachedStreamedBuffer.length > 0 || ranges.load.length === 0)) {
-            // When streaming, we MUST call onProgress, even if there are no ranges to load
-            let lastBlock = cachedStreamedBuffer.length > 0
-                ? cachedStreamedBuffer[cachedStreamedBuffer.length - 1].blockNumber
-                : toBlock;
-            await options.onProgress({
-                logs: cachedStreamedBuffer,
-                paged: cachedStreamedBuffer,
-                completed: true,
-                blocksPerSecond: 0,
-                blocks: { total: 0, loaded: 0 },
-                timeLeftSeconds: 0,
-                latestBlock: lastBlock,
-                infos,
-            });
+        if (!options.streamed) {
+            const logs = await this.getItemsFromStore({ fromBlock, toBlock: toBlock + 1, events, filterKey });
+            infos.cached = logs.length - infos.fetched;
+            return { logs, infos };
         }
+    }
 
-        if (isStreamed === true) {
+    private async fetchRange (
+        range: TRange, ranges: TRangeLoader, options: TEventLogOptions<any>,
+        consume: (logs: TEventsIndexerItem[], end: number, completed: boolean) => Promise<void>
+    ) {
+        let buffer: TEventsIndexerItem[] = [];
+        let saved = Date.now();
+        let completed = false;
+        const persist = async (end: number) => {
+            await this.upsert(buffer, range.missing, ranges, range.fromBlock, end, options);
+            buffer = [];
+            saved = Date.now();
+        };
+        const fetchOptions: TEventLogOptions<any> = {
+            streamed: true,
+            addresses: this.options.addresses,
+            fromBlock: range.fromBlock,
+            toBlock: range.toBlock,
+            blockRangeLimits: options.blockRangeLimits,
+            params: options.params,
+            onProgress: async chunk => {
+                for (const log of chunk.logs) {
+                    buffer.push(log);
+                }
+                completed = chunk.completed;
+                const end = completed ? range.toBlock : chunk.latestBlock;
+                if (!completed && (buffer.length >= 10_000 || Date.now() - saved >= 120_000)) {
+                    await persist(end);
+                }
+                await consume(chunk.logs, end, completed);
+            }
+        };
+        if (range.missing[0] === '*') {
+            await this.contract.getPastLogs(range.missing, fetchOptions);
+        } else {
+            const abi = range.missing.map(topic => this.eventAbi.byTopic.get(topic));
+            await this.contract.$getPastLogsParsed(abi, fetchOptions);
+        }
+        // Some providers finish an empty range without a progress callback.
+        if (!completed) {
+            await consume([], range.toBlock, true);
+        }
+        await persist(range.toBlock);
+    }
+
+    private async *getItemsFromStoreStream(filter: TStoreFilter, storage?: IStorageStreamOptions) {
+        if (this.store.fetchStream == null) {
+            const logs = await this.getItemsFromStore(filter);
+            const size = storage?.batchSize ?? Math.max(1, logs.length);
+            if (!Number.isSafeInteger(size) || size <= 0) {
+                throw new Error('batchSize must be a positive integer');
+            }
+            for (let i = 0; i < logs.length; i += size) {
+                yield logs.slice(i, i + size);
+            }
             return;
         }
-
-        let logs = await this.getItemsFromStore({
-            fromBlock: fromBlock,
-            toBlock: toBlock + 1,
-            events: events,
-            params: options?.params
-        });
-
-        infos.fetched = bufferCount;
-        infos.cached = logs.length - infos.fetched;
-
-        return {
-            logs,
-            infos,
-        };
-    }
-
-
-    private async getItemsFromStore (filter: {
-        fromBlock?: number
-        toBlock?: number
-        events?: string[]
-        params?: Record<string, any>
-    }) {
-        let arr = await this.store.fetch(filter);
-        let events = filter.events;
-        if (events?.[0] !== '*') {
-            let requestedEvents = new Set(events);
-            arr = arr.filter(x => requestedEvents.has(x.topic0?.toLowerCase() ?? this.eventAbi.uniqueTopic(x.event)));
+        const { fromBlock, toBlock } = filter;
+        for await (const items of this.store.fetchStream({ fromBlock, toBlock, ...storage })) {
+            yield this.selectLogs(items, filter);
         }
-        let filterKey = this.getFilterKey(filter.params);
-        arr = arr.filter(x => x.filterKey == filterKey);
-        return alot(arr).sortBy(x => x.id).toArray();
     }
+
+    private async getItemsFromStore(filter: TStoreFilter) {
+        return this.selectLogs(await this.store.fetch(filter), filter);
+    }
+
+    private selectLogs(items: TEventsIndexerItem[], filter: TStoreFilter) {
+        const topics = new Set(filter.events);
+        return items.filter(item => {
+            if (item.blockNumber < filter.fromBlock || item.blockNumber >= filter.toBlock || item.filterKey != filter.filterKey) {
+                return false;
+            }
+            return topics.has('*') || topics.has(item.topic0?.toLowerCase() ?? this.eventAbi.uniqueTopic(item.event));
+        }).sort(compareLogs);
+    }
+
     private resolveEvents(event: EventQuery<GetEventLogNames<TContract>>, params?: object) {
         let events = this.eventAbi.resolve((Array.isArray(event) ? event : [event]) as string[]);
         if (params != null && (events.length !== 1 || events[0] === '*')) {
@@ -514,43 +428,135 @@ export class EventsIndexer <TContract extends ContractBase> {
     ) {
         let filterKey = this.getFilterKey(options?.params);
         if (logs?.length > 0) {
-            for (let log of logs) {
-                log.filterKey = filterKey;
+            if (filterKey != null) {
+                for (const log of logs) {
+                    log.filterKey = filterKey;
+                }
             }
             await this.store.upsertMany(logs);
         }
-        const logsMeta =  events.map(event => {
-            let currentMeta = ranges
-                .current
-                .find(x => x.event === event);
-
-            let arr = PackedRanges.union([
-                currentMeta?.ranges ?? [],
-                [[fromBlock, latestBlock]]
-            ]);
-            return {
-                event,
-                lastBlock: latestBlock,
-                filterKey: filterKey,
-                ranges: arr,
-            };
+        const logsMeta = events.map(event => {
+            const currentMeta = ranges.current.find(x => x.event === event);
+            currentMeta.ranges = PackedRanges.union([currentMeta.ranges, [[fromBlock, latestBlock]]]);
+            currentMeta.lastBlock = Math.max(currentMeta.lastBlock, latestBlock);
+            return currentMeta;
         });
         await this.storeMeta.upsertMany(logsMeta);
     }
 }
 
-type TRange = {
-    events: string[]
+type TLoadOptions = Omit<TEventLogOptions<any>, 'blockRangeLimits'> & {
+    storage?: IStorageStreamOptions
+    blockRangeLimits?: EventRangeLimits
+};
+type ReportPage = (logs: TEventsIndexerItem[], end: number, cached: number, completed: boolean) => Promise<void>;
+
+/** Each interval has a fixed set of covered topics. Metadata ranges have inclusive ends. */
+function planRanges(meta: TEventsIndexerMeta[], from: number, to: number): TRange[] {
+    const boundaries = new Set([from, to + 1]);
+    for (const { ranges } of meta) {
+        for (const [start, end] of ranges) {
+            if (start <= to && end >= from) {
+                boundaries.add(Math.max(start, from));
+                boundaries.add(Math.min(end, to) + 1);
+            }
+        }
+    }
+    const edges = [...boundaries].sort((a, b) => a - b);
+    const positions = meta.map(() => 0);
+    const plan: TRange[] = [];
+    for (let i = 0; i < edges.length - 1; i++) {
+        const start = edges[i];
+        const cached: string[] = [];
+        const missing: string[] = [];
+        meta.forEach(({ event, ranges }, index) => {
+            while (ranges[positions[index]]?.[1] < start) {
+                positions[index]++;
+            }
+            if (ranges[positions[index]]?.[0] <= start) {
+                cached.push(event);
+            } else {
+                missing.push(event);
+            }
+        });
+        plan.push({ fromBlock: start, toBlock: edges[i + 1] - 1, cached, missing });
+    }
+    return plan;
+}
+
+/** Keep a single ordered storage iterator across RPC pages, retaining at most one partially consumed batch. */
+class CachedLogCursor {
+    private batch: TEventsIndexerItem[] = [];
+    private offset = 0;
+    private done = false;
+
+    constructor(private source: AsyncGenerator<TEventsIndexerItem[]>) {}
+
+    async close() {
+        await this.source.return(undefined);
+    }
+
+    private async peek() {
+        while (!this.done && this.offset === this.batch.length) {
+            const next = await this.source.next();
+            this.done = next.done === true;
+            this.batch = next.value ?? [];
+            this.offset = 0;
+        }
+        return this.batch[this.offset];
+    }
+
+    async mergePage(remote: TEventsIndexerItem[], end: number, final: boolean, report: ReportPage) {
+        let index = 0;
+        while ((await this.peek())?.blockNumber <= end) {
+            const start = this.offset;
+            while (this.batch[this.offset]?.blockNumber <= end) {
+                this.offset++;
+            }
+            const cached = this.batch.slice(start, this.offset);
+            const last = cached[cached.length - 1];
+            // Only the last block needs a lookahead, as a batch boundary can split a block.
+            const atEnd = last.blockNumber === end;
+            const more = atEnd && (await this.peek())?.blockNumber === end;
+            if (atEnd && !more) {
+                await report(cached.concat(remote.slice(index)).sort(compareLogs), end, cached.length, final);
+                return;
+            }
+
+            const begin = index;
+            while (index < remote.length && compareLogs(remote[index], last) < 0) {
+                index++;
+            }
+            const logs = begin === index ? cached : cached.concat(remote.slice(begin, index)).sort(compareLogs);
+            await report(logs, more ? end - 1 : last.blockNumber, cached.length, false);
+        }
+        // Include trailing empty blocks in progress even when neither source returned logs.
+        await report(remote.slice(index), end, 0, final);
+    }
+}
+
+function compareLogs(a: TEventsIndexerItem, b: TEventsIndexerItem) {
+    return a.blockNumber - b.blockNumber || a.logIndex - b.logIndex;
+}
+
+type TStoreFilter = {
     fromBlock: number
     toBlock: number
+    events: string[]
     filterKey?: string
 }
 
+type TRange = {
+    fromBlock: number
+    toBlock: number
+    cached: string[]
+    missing: string[]
+}
 
 type TRangeLoader = {
     fromBlock: number
     current: TEventsIndexerMeta[]
-    load: TRange[]
+    plan: TRange[]
 }
 
 type GetEventLogNames<T extends ContractBase> = keyof T['Types']['Events'];

@@ -1,7 +1,7 @@
 import di from 'a-di';
 import memd from 'memd';
 import alot from 'alot';
-import type { TLogsRangeProgress, Web3Client } from 'dequanto/clients/Web3Client';
+import type { TLogRangeLimits, TLogsRangeProgress, Web3Client } from 'dequanto/clients/Web3Client';
 import type { ITxWriterOptions, TxWriter } from 'dequanto/txs/TxWriter';
 
 import type { IAccount, TAccount } from "dequanto/models/TAccount";
@@ -13,6 +13,7 @@ import type { ITxBuilderOptions } from 'dequanto/txs/ITxBuilderOptions';
 import { $contract } from 'dequanto/utils/$contract';
 import { $class } from 'dequanto/utils/$class';
 import { $abiParser } from 'dequanto/utils/$abiParser';
+import { $abi } from 'dequanto/abi/$abi';
 import { ContractReader, ContractReaderUtils } from './ContractReader';
 import { ContractWriter } from './ContractWriter';
 import { ContractStream } from './ContractStream';
@@ -30,7 +31,6 @@ import { FnSignedWrapper } from './wrappers/FnSignedWrapper';
 import { ITxLogItem } from 'dequanto/txs/receipt/ITxLogItem';
 import { $is } from 'dequanto/utils/$is';
 import { FnRequestWrapper } from './wrappers/FnRequestWrapper';
-import { WClient } from 'dequanto/clients/ClientPool';
 import { Constructor } from 'dequanto/utils/types';
 
 
@@ -433,23 +433,29 @@ export abstract class ContractBase {
         let logs = $contract.extractLogsForAbi(tx, abiItem);
         return logs;
     }
-    protected $extractLog(log: TEth.Log, mix: string | string[] | TAbiItem | TAbiItem[] | '*') {
-        let abi: TAbiItem | TAbiItem[];
-
-        let mixArr = typeof mix === 'string' ? [mix] : ((mix as TAbiItem[] | string[]) ?? []);
-        if (mixArr.length === 0 || (mixArr.length === 1 && mixArr[0] === '*')) {
-            abi = this.abi;
-        } else {
-            abi = mixArr.map(x => typeof x === 'string' ? this.$getAbiItem('event', x) : x);
+    private resolveLogAbis(mix: string | TAbiItem | string[] | TAbiItem[]): '*' | TAbiItem[] {
+        const items = Array.isArray(mix) ? mix : [mix];
+        if (items.length === 1 && items[0] === '*') {
+            return '*';
         }
-
-        let parsed = $contract.parseLogWithAbi(log, abi);
+        if (typeof items[0] === 'string') {
+            return items.map(item => typeof item === 'string' ? this.$getAbiItem('event', item) : item);
+        }
+        return items as TAbiItem[];
+    }
+    protected $createLogDecoder(abis: TAbiItem[]) {
+        const byTopic = $abi.getEventAbisByTopic(abis);
+        const unknown: TAbiItem[] = [];
+        return (log: TEth.Log) => this.$decodeLog(log, byTopic.get(log.topics[0]?.toLowerCase()) ?? unknown);
+    }
+    protected $decodeLog(log: TEth.Log, abis: TAbiItem[]) {
+        const parsed = $contract.parseLogWithAbi(log, abis);
         parsed.topic0 = log.topics[0];
         return parsed;
     }
     protected async $getPastLogs(filters: RpcTypes.Filter, options?: {
         streamed?: boolean
-        blockRangeLimits?: WClient['blockRangeLimits']
+        blockRangeLimits?: TLogRangeLimits
         onProgress?(info: TLogsRangeProgress<TEth.Log>)
     }) {
         return this.getContractReader().getLogs(filters, options);
@@ -469,11 +475,11 @@ export abstract class ContractBase {
          * */
         streamed?: boolean
 
-        blockRangeLimits?: WClient['blockRangeLimits']
+        blockRangeLimits?: TLogRangeLimits
     }) {
-        let filters = await this.$getPastLogsFilters(mix, {
-            ...options
-        });
+        const abis = this.resolveLogAbis(mix);
+        const filters = await this.$getPastLogsFilters(abis, { ...options });
+        const decode = this.$createLogDecoder(abis === '*' || abis.length === 0 ? this.abi ?? [] : abis);
         let logs = await this.$getPastLogs(filters, {
             streamed: options?.streamed,
             blockRangeLimits: options?.blockRangeLimits,
@@ -481,7 +487,7 @@ export abstract class ContractBase {
                 if (options?.onProgress == null) {
                     return;
                 }
-                let paged = info.paged.map(log => this.$extractLog(log, mix));
+                const paged = info.paged.map(decode);
                 await options.onProgress({
                     ...info,
                     logs: paged,
@@ -489,7 +495,7 @@ export abstract class ContractBase {
                 });
             }
         });
-        return logs?.map(log => this.$extractLog(log, mix)) as any;
+        return logs?.map(decode) as any;
     }
     protected async $getPastLogsFilters(mix: string | TAbiItem | string[] | TAbiItem[], options: {
         addresses?: TAddress[]
@@ -500,25 +506,8 @@ export abstract class ContractBase {
             [key: string]: any
         }
     }): Promise<RpcTypes.Filter> {
-        let abi: TAbiItem | '*' | TAbiItem[];
-        if (mix === '*') {
-            abi = '*'
-        } else if (typeof mix === 'string') {
-            abi = this.$getAbiItem('event', mix);
-        } else if (Array.isArray(mix) === false) {
-            abi = mix;
-        } else if (mix.length === 1 && typeof mix[0] === 'string' && mix[0] === '*') {
-            abi = '*';
-        } else {
-            abi = mix.map(x => {
-                if (typeof x === 'string') {
-                    return this.$getAbiItem('event', x);
-                }
-                return x;
-            });
-        }
         return this.getContractReader().getLogsFilter(
-            abi,
+            this.resolveLogAbis(mix),
             {
                 ...(options ?? {}),
                 address: options?.addresses ?? this.address
@@ -623,7 +612,7 @@ export type TEventLogOptions<TParams> = {
     params?: TParams
     streamed?: boolean
     onProgress?(info: TLogsRangeProgress<ITxLogItem>)
-    blockRangeLimits?: WClient['blockRangeLimits']
+    blockRangeLimits?: TLogRangeLimits
 }
 
 type TEventParams<TEvents extends TEventsBase, TEventName extends keyof TEvents> = Partial<TEvents[TEventName]['outputParams']>;

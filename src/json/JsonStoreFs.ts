@@ -1,4 +1,3 @@
-import memd from 'memd';
 import { $require } from 'dequanto/utils/$require';
 import { File, FileSafe } from 'atma-io';
 import { class_Dfr, type Constructor } from 'atma-utils';
@@ -12,6 +11,8 @@ export class JsonStoreFs<T> {
     private listeners = [] as ({version: number, promise: class_Dfr})[];
     private version = 0;
     private data: T;
+    // Share concurrent reads without retaining completed partitions in a decorator cache.
+    private reading: Promise<T>;
     private pending: T;
     private busy = false;
     private watcherFn: (path?: string) => any
@@ -52,10 +53,8 @@ export class JsonStoreFs<T> {
     }
     public cleanCache () {
         this.data = null;
-        // Should we do this? clear pending promise
+        this.reading = null;
         this.transport.cleanCache();
-
-        memd.fn.clearMemoized(this.readInner);
         File.clearCache(this.path);
     }
 
@@ -82,20 +81,36 @@ export class JsonStoreFs<T> {
         this.writeInner(arr);
         return dfr;
     }
+    /** Read a known file without memoizing its contents or building a mutable store. */
+    public async readSnapshot(): Promise<T> {
+        const data = await this.transport.readAsync();
+        return this.decode(data);
+    }
+
     public async read (): Promise<T> {
         if (this.data != null) {
             return Promise.resolve(this.data);
         }
+        if (this.reading != null) {
+            return this.reading;
+        }
+        const read = this.reading = this.readInner();
         try {
-            let data = await this.readInner();
-            return this.data = data;
+            const data = await read;
+            if (this.reading === read) {
+                this.data ??= data;
+            }
+            return this.data ?? data;
         } catch (error) {
             error.message = `${this.path}: ${error.message}`;
             throw error;
+        } finally {
+            if (this.reading === read) {
+                this.reading = null;
+            }
         }
     }
 
-    @memd.deco.memoize({ perInstance: true })
     private async readInner () {
         let exists = await this.transport.exists();
         if (exists === false) {
