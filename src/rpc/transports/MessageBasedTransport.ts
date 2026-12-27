@@ -4,6 +4,14 @@ import { RpcSubscription } from '../RpcSubscription';
 import { RpcError } from '../RpcError';
 import { $rpc } from '../$rpc';
 
+interface PendingRequest {
+    deferred: class_Dfr<TTransport.Response | TTransport.Response[]>;
+    ids: string[];
+    responses: TTransport.Response[];
+    remaining: number;
+    timeout?: ReturnType<typeof setTimeout>;
+}
+
 interface SubscriptionEntry {
     request: TTransport.Request;
     subscription: RpcSubscription<any>;
@@ -13,10 +21,7 @@ interface SubscriptionEntry {
 let lifecycleRequestId = -1;
 
 export abstract class MessageBasedTransport extends class_EventEmitter implements TTransport.Transport {
-    protected requests = new Map<string, {
-        deferred: class_Dfr<TTransport.Response | TTransport.Response[]>;
-        timeout: ReturnType<typeof setTimeout>;
-    }>();
+    protected requests = new Map<string, { pending: PendingRequest, index: number }>();
     private subscriptions = new Map<TTransport.SubscriptionId, SubscriptionEntry>();
     private activeSubscriptions = new Set<SubscriptionEntry>();
     private generation = 0;
@@ -33,18 +38,48 @@ export abstract class MessageBasedTransport extends class_EventEmitter implement
     request(req: TTransport.Request[]): Promise<TTransport.Response[]>
     request(req: TTransport.Request | TTransport.Request[])
     request(req: TTransport.Request | TTransport.Request[]): Promise<TTransport.Response | TTransport.Response[]> {
-        let dfr = new class_Dfr<TTransport.Response>();
-        let id = Array.isArray(req) ? req.map(x => x.id).join('-') : String(req.id);
-        this.addRequest(id, dfr, !Array.isArray(req) && req.method === 'eth_subscribe');
-        this.send(JSON.stringify(req)).catch(error => {
-            let entry = this.deleteRequest(id);
-            if (error instanceof UnsupportedWebSocketConfigError) {
-                entry?.deferred.reject(error);
+        const ids = Array.isArray(req) ? req.map(x => String(x.id)) : [String(req.id)];
+        if (ids.length === 0) {
+            return Promise.resolve([]);
+        }
+        if (new Set(ids).size !== ids.length || ids.some(id => this.requests.has(id))) {
+            return Promise.reject(new Error('Duplicate pending RPC request ID'));
+        }
+        const pending: PendingRequest = {
+            deferred: new class_Dfr(),
+            ids,
+            responses: Array.isArray(req) ? new Array(ids.length) : null,
+            remaining: ids.length,
+        };
+        ids.forEach((id, index) => this.requests.set(id, { pending, index }));
+        const timeoutMs = getRpcRequestTimeout(this.optionsBase);
+        if (timeoutMs > 0) {
+            pending.timeout = setTimeout(() => {
+                this.clearRequest(pending);
+                pending.deferred.resolve($rpc.createConnectionErrorResponse(new RpcRequestTimeoutError(timeoutMs, 'WebSocket RPC')));
+                if (!Array.isArray(req) && req.method === 'eth_subscribe') {
+                    // The peer may have allocated an ID whose acknowledgement was lost.
+                    this.onSubscriptionTimeout();
+                }
+            }, timeoutMs);
+        }
+        const onFailure = (error: unknown) => {
+            if (pending.remaining === 0) {
                 return;
             }
-            entry?.deferred.resolve($rpc.createConnectionErrorResponse(new Error('WebSocket connection failed')));
-        });
-        return dfr;
+            this.clearRequest(pending);
+            if (error instanceof UnsupportedWebSocketConfigError) {
+                pending.deferred.reject(error);
+                return;
+            }
+            pending.deferred.resolve($rpc.createConnectionErrorResponse(new Error('WebSocket connection failed')));
+        };
+        try {
+            this.send(JSON.stringify(req)).catch(onFailure);
+        } catch (error) {
+            onFailure(error);
+        }
+        return pending.deferred;
     }
 
     async subscribe<TResult = any>(req: TTransport.Request): Promise<RpcSubscription<TResult>> {
@@ -105,9 +140,7 @@ export abstract class MessageBasedTransport extends class_EventEmitter implement
     protected onDisconnected() {
         this.generation++;
         this.subscriptions.clear();
-        for (let id of [...this.requests.keys()]) {
-            this.deleteRequest(id)?.deferred.resolve($rpc.createConnectionErrorResponse(new Error('WebSocket disconnected')));
-        }
+        this.failRequests($rpc.createConnectionErrorResponse(new Error('WebSocket disconnected')));
         for (let entry of this.activeSubscriptions) {
             entry.id = null;
             entry.subscription.setStatus('reconnecting');
@@ -157,23 +190,33 @@ export abstract class MessageBasedTransport extends class_EventEmitter implement
     }
 
     protected onMessage(message: string) {
-        let json = JSON.parse(message);
-        if (json.method === 'eth_subscription') {
-            this.subscriptions.get(json.params.subscription)?.subscription.next(json.params.result);
+        const json = JSON.parse(message);
+        if (!Array.isArray(json) && json.id == null && json.error != null) {
+            this.failRequests(json);
             return;
         }
-        let id = Array.isArray(json)
-            ? json.map(x => x.id).join('-')
-            : json.id == null ? null : String(json.id);
-        if (id == null) {
-            if (json.error != null) {
-                for (let key of [...this.requests.keys()]) {
-                    this.deleteRequest(key)?.deferred.resolve(json);
+        for (const response of Array.isArray(json) ? json : [json]) {
+            if (response.method === 'eth_subscription') {
+                this.subscriptions.get(response.params.subscription)?.subscription.next(response.params.result);
+                continue;
+            }
+            const entry = this.requests.get(String(response.id));
+            if (entry == null) {
+                continue;
+            }
+            const { pending, index } = entry;
+            if (pending.responses != null) {
+                if (pending.responses[index] != null) {
+                    continue;
+                }
+                pending.responses[index] = response;
+                if (--pending.remaining > 0) {
+                    continue;
                 }
             }
-            return;
+            this.clearRequest(pending);
+            pending.deferred.resolve(pending.responses ?? response);
         }
-        this.deleteRequest(id)?.deferred.resolve(json);
     }
 
     private subscriptionError(error: unknown, fallback = 'RPC rejected eth_subscribe') {
@@ -191,30 +234,19 @@ export abstract class MessageBasedTransport extends class_EventEmitter implement
         return id;
     }
 
-    private addRequest(id: string, deferred: class_Dfr<TTransport.Response | TTransport.Response[]>, subscription: boolean) {
-        let timeoutMs = getRpcRequestTimeout(this.optionsBase);
-        let timeout = timeoutMs === 0 ? null : setTimeout(() => {
-            let entry = this.deleteRequest(id);
-            if (entry != null) {
-                entry.deferred.resolve($rpc.createConnectionErrorResponse(new RpcRequestTimeoutError(timeoutMs, 'WebSocket RPC')));
-                if (subscription) {
-                    // The peer may have allocated an ID whose acknowledgement was lost.
-                    this.onSubscriptionTimeout();
-                }
-            }
-        }, timeoutMs);
-        this.requests.set(id, { deferred, timeout });
+    private failRequests(response: TTransport.Response) {
+        const requests = new Set([...this.requests.values()].map(x => x.pending));
+        for (const pending of requests) {
+            this.clearRequest(pending);
+            pending.deferred.resolve(response);
+        }
     }
 
-    private deleteRequest(id: string) {
-        let entry = this.requests.get(id);
-        if (entry == null) {
-            return null;
+    private clearRequest(pending: PendingRequest) {
+        pending.remaining = 0;
+        clearTimeout(pending.timeout);
+        for (const id of pending.ids) {
+            this.requests.delete(id);
         }
-        this.requests.delete(id);
-        if (entry.timeout != null) {
-            clearTimeout(entry.timeout);
-        }
-        return entry;
     }
 }

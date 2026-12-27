@@ -1,4 +1,7 @@
 import { RpcTransport } from './transports/RpcTransport';
+import { HttpTransport } from './transports/HttpTransport';
+import { WsTransport } from './transports/WsTransport';
+import { MessageBasedTransport } from './transports/MessageBasedTransport';
 import { RpcError } from './RpcError';
 import { getRpcRequestTimeout, rpcRequestWithTimeout, TTransport } from './transports/ITransport';
 import { RpcSubscription } from './RpcSubscription';
@@ -45,19 +48,37 @@ export abstract class RpcBase {
         allowErrors?: boolean
     }): Promise<any[]> {
         let body = arr.map(req => this._wrapBody(req));
-        let resp = await this.requestWithTimeout(this._transport.request(body), `batch (${arr.length})`);
-        if (Array.isArray(resp) === false && arr.length === 1 && 'error' in resp === false && 'result' in resp === true) {
-            // Some RPCs return a single response instead of an array for one RpcAction in a batch
-            resp = [ resp ];
-        }
-        if (Array.isArray(resp) === false) {
-            if ('error' in resp) {
-                let error = (resp as any).error;
-                throw new RpcError(error);
+        const response = await this.requestBatch(body);
+        if (!Array.isArray(response)) {
+            if (response?.error != null && (body.length !== 1 || response.id == null)) {
+                throw new RpcError(response.error);
             }
-            throw new Error(`RpcBatch: invalid response, expected an array: ${ JSON.stringify(resp) }`);
+            if (body.length !== 1 || response == null || typeof response !== 'object' || !('result' in response || 'error' in response)) {
+                throw new Error('RpcBatch: invalid response, expected an array');
+            }
         }
-        return resp.map((resp, i) => {
+        const byId = new Map<string, TTransport.Response>();
+        for (const item of Array.isArray(response) ? response : [response]) {
+            if (item?.id == null) {
+                throw new Error('RpcBatch: missing response ID');
+            }
+            const id = String(item.id);
+            if (byId.has(id)) {
+                throw new Error(`RpcBatch: duplicate response ID ${id}`);
+            }
+            byId.set(id, item);
+        }
+        const ordered = body.map(request => {
+            const item = byId.get(String(request.id));
+            if (item == null) {
+                throw new Error(`RpcBatch: missing response for ID ${request.id} (${request.method})`);
+            }
+            return item;
+        });
+        if (byId.size !== body.length) {
+            throw new Error('RpcBatch: unexpected response ID');
+        }
+        return ordered.map((resp, i) => {
             let req = arr[i];
             if ('error' in resp) {
                 if (options?.allowErrors) {
@@ -140,6 +161,14 @@ export abstract class RpcBase {
     }
     private _unwrapBody (resp: any): any {
         return RpcBase.unwrapBody(resp);
+    }
+    private requestBatch(body: TTransport.Request[]): Promise<TTransport.Response | TTransport.Response[]> {
+        const pending = this._transport.request(body);
+        // Built-in transports own the deadline so they can abort HTTP or clear pending WebSocket IDs.
+        if (this._transport instanceof HttpTransport || this._transport instanceof WsTransport || this._transport instanceof MessageBasedTransport) {
+            return pending;
+        }
+        return this.requestWithTimeout(pending, `batch (${body.length})`);
     }
     private requestWithTimeout<T> (promise: PromiseLike<T>, method: string): Promise<T> {
         return rpcRequestWithTimeout(promise, this.requestTimeout, `${this._transport.id ?? 'RPC'}: ${method}`);

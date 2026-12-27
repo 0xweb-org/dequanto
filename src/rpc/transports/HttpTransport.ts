@@ -12,69 +12,49 @@ export class HttpTransport implements TTransport.Transport {
 
 
     async request (req: TTransport.Request | TTransport.Request[]) {
-        let controller: AbortController;
-        let externalSignal = this.options.signal;
-        let onExternalAbort: () => void;
+        const controller = new AbortController();
+        const externalSignal = this.options.signal;
+        const onExternalAbort = () => controller.abort(externalSignal.reason);
+        if (externalSignal?.aborted) {
+            onExternalAbort();
+        } else {
+            externalSignal?.addEventListener('abort', onExternalAbort, { once: true });
+        }
         try {
-            let body = JSON.stringify(req);
-            let headers = {
-                'Content-Type': 'application/json',
-                ...(this.options.headers ?? {})
-            };
-            for (let key in headers) {
-                if (typeof headers[key] === 'function') {
-                    headers[key] = await headers[key]({ body });
-                }
-            }
-            let {
-                url,
-                // Remove fields from options to have cleaner featchOptions
-                headers: _,
-                timeout: __,
-                signal: ___,
-                ...fetchOptions
-            } = this.options;
-            controller = new AbortController();
-            if (externalSignal != null) {
-                onExternalAbort = () => controller.abort(externalSignal.reason);
-                if (externalSignal.aborted) {
-                    onExternalAbort();
-                } else {
-                    externalSignal.addEventListener('abort', onExternalAbort, { once: true });
-                }
-            }
-            let responsePromise = fetch(url, {
-                ...fetchOptions,
-                method: 'POST',
-                body,
-                headers,
-                signal: controller.signal,
-            });
-            let resp = await rpcRequestWithTimeout(
-                responsePromise,
+            return await rpcRequestWithTimeout(
+                this.send(req, controller.signal),
                 getRpcRequestTimeout(this.options),
-                `${url}: HTTP`,
+                `${this.options.url}: HTTP`,
                 () => controller.abort()
             );
-            let data = /json/.test(resp.headers.get('Content-Type'))
-                ? await resp.json()
-                : await resp.text();
-
-            if (!resp.ok) {
-                throw new RequestError({
-                    data,
-                    status: resp.status,
-                    url: this.options.url,
-                });
-            }
-            return data;
         } catch (error) {
             return $rpc.createConnectionErrorResponse(error, this.options);
         } finally {
-            if (externalSignal != null && onExternalAbort != null) {
-                externalSignal.removeEventListener('abort', onExternalAbort);
+            externalSignal?.removeEventListener('abort', onExternalAbort);
+        }
+    }
+
+    private async send(req: TTransport.Request | TTransport.Request[], signal: AbortSignal) {
+        const body = JSON.stringify(req);
+        const { url, headers: configuredHeaders, timeout, ...fetchOptions } = this.options;
+        const headers = {
+            'Content-Type': 'application/json',
+            ...configuredHeaders
+        };
+        for (const key in headers) {
+            if (typeof headers[key] === 'function') {
+                headers[key] = await headers[key]({ body });
             }
         }
+        signal.throwIfAborted();
+        const resp = await fetch(url, { ...fetchOptions, method: 'POST', body, headers, signal });
+        const data = /json/.test(resp.headers.get('Content-Type'))
+            ? await resp.json()
+            : await resp.text();
+        if (!resp.ok) {
+            throw new RequestError({ data, status: resp.status, url });
+        }
+        return data;
     }
 
     async subscribe(req: TTransport.Request): Promise<RpcSubscription<any>> {
