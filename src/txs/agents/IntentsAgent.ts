@@ -16,14 +16,55 @@ import { FunctionFragment } from 'dequanto/abi/fragments';
 
 
 
-export type TIntent = {
+export type TIntentAccount = {
+    type: 'eoa' | 'safe' | 'timelock'
+    address: TEth.Address
+    operator?: TIntentAccount
+}
+
+/** Public submission snapshot. Safe and scheduling hashes never signal TxWriter.onSent. */
+export interface IIntentSubmission {
+    action: 'safe-propose' | 'safe-confirm' | 'safe-execute' | 'timelock-schedule' | 'timelock-execute'
+    status: 'proposed' | 'confirmed' | 'submitted' | 'scheduled' | 'ready' | 'executed' | 'failed'
+    account: TIntentAccount
+    safeTxHash?: TEth.Hex
+    confirmations?: number
+    threshold?: number
+    operationId?: TEth.Hex
+    salt?: TEth.Hex
+    predecessor?: TEth.Hex
+    delay?: number
+    readyAt?: number
+    scheduleTransactionHash?: TEth.Hex
+    transactionHash?: TEth.Hex
+}
+
+export interface IIntentResult {
     key: string
-    tx: TEth.TxLike
-    /** Human-readable function declarations for the submitted call and its nested payloads. */
-    abis?: string[]
+    submission?: IIntentSubmission
     transactionHash?: TEth.Hex
     receipt?: TEth.TxReceipt
 }
+
+export interface ITxIntent {
+    key: string
+    type: 'tx'
+    parentIntent: string | null
+    account?: TIntentAccount
+    tx: TEth.TxLike
+    abis?: string[]
+    submission?: IIntentSubmission
+}
+
+export interface IGroupIntent {
+    key: string
+    type: 'group'
+    account: TIntentAccount
+    intents: (ITxIntent & { parentIntent: string })[]
+    submission?: IIntentSubmission
+}
+
+export type TIntent = ITxIntent | IGroupIntent;
 
 /**
  * Queues unsigned transactions from `intent` accounts for an external handler.
@@ -40,10 +81,10 @@ export class IntentsAgent implements ITxWriterAccountAgent {
 
     // Read fresh snapshots: an external handler can update either file.
     public storeIntents: JsonArrayStore<TIntent>;
-    public storeReceipts: JsonArrayStore<TIntent>;
+    public storeReceipts: JsonArrayStore<IIntentResult>;
 
-    private createStore(path: string) {
-        return new JsonArrayStore<TIntent>({
+    private createStore<T extends { key: string }>(path: string) {
+        return new JsonArrayStore<T>({
             path,
             key: x => x.key!,
             serialize: x => JSON.parse(JSON.stringify(x, function (key, value) {
@@ -76,8 +117,8 @@ export class IntentsAgent implements ITxWriterAccountAgent {
     }) {
         $require.notEmpty(paths.intents, `IntentsPath`);
         $require.notEmpty(paths.receipts, `ReceiptsPath`);
-        this.storeIntents = this.createStore(paths.intents);
-        this.storeReceipts = this.createStore(paths.receipts);
+        this.storeIntents = this.createStore<TIntent>(paths.intents);
+        this.storeReceipts = this.createStore<IIntentResult>(paths.receipts);
     }
 
 
@@ -98,13 +139,32 @@ export class IntentsAgent implements ITxWriterAccountAgent {
     }
 
     async getIntents(): Promise<TIntent[]> {
-        this.storeIntents.cleanCache()
-        return this.storeIntents.getAll();
+        this.storeIntents.cleanCache();
+        const intents = await this.storeIntents.getAll();
+        // Legacy entries have only key, tx and optional abis.
+        for (const intent of intents) {
+            if ('tx' in intent && intent.type == null) {
+                Object.assign(intent, { type: 'tx', parentIntent: null });
+                if (intent.tx.from && !intent.account) {
+                    intent.account = { type: 'eoa', address: intent.tx.from as TEth.Address };
+                }
+            }
+        }
+        return intents;
     }
 
-    async save(tx: TEth.TxLike, abis: TAbiItem[] = []) {
+    async save(tx: TEth.TxLike, abis: TAbiItem[] = [], sender?: TIntentAccount) {
+        if (sender) {
+            if (!['eoa', 'safe', 'timelock'].includes(sender.type) || (tx.from && tx.from.toLowerCase() !== sender.address.toLowerCase())) {
+                throw new Error('Invalid intent sender');
+            }
+            tx = { ...tx, from: sender.address };
+        }
         let id = await $crypto.randomUUID();
-        let intent = {
+        let intent: ITxIntent = {
+            type: 'tx',
+            parentIntent: null,
+            account: tx.from ? { type: sender?.type ?? 'eoa', address: tx.from as TEth.Address } : undefined,
             tx,
             abis: abis.map(abi => FunctionFragment.from(abi).format('full')),
             key: id
@@ -112,6 +172,39 @@ export class IntentsAgent implements ITxWriterAccountAgent {
         await this.storeIntents.upsert(intent);
         this.events.emit('intentCreated', intent);
         return intent;
+    }
+
+    /** Replace pending roots with one ordered group, retaining each writer's key. */
+    async group(keys: string[]): Promise<IGroupIntent> {
+        if (!Array.isArray(keys) || keys.length < 2 || new Set(keys).size !== keys.length) {
+            throw new Error('Select at least two distinct intents');
+        }
+        const key = await $crypto.randomUUID();
+        const pending = await this.getIntents();
+        const intents = keys.map(id => {
+            const item = pending.find(x => x.key === id);
+            if (!item || item.type === 'group' || item.parentIntent || item.submission || !item.tx.from || item.tx.chainId == null) {
+                throw new Error(`Cannot group intent: ${id}`);
+            }
+            return {
+                ...item,
+                type: 'tx' as const,
+                parentIntent: key,
+                account: item.account ?? { type: 'eoa' as const, address: item.tx.from as TEth.Address }
+            };
+        });
+        const { account, tx } = intents[0];
+        for (const child of intents) {
+            if (BigInt(child.tx.chainId!) !== BigInt(tx.chainId!) || child.account.type !== account.type
+                || child.account.address.toLowerCase() !== account.address.toLowerCase()
+                || child.tx.from!.toLowerCase() !== account.address.toLowerCase()) {
+                throw new Error('Grouped intents require the same chain and sender');
+            }
+        }
+        const group: IGroupIntent = { key, type: 'group', account, intents };
+        await this.storeIntents.saveAll([...pending.filter(x => !keys.includes(x.key)), group]);
+        this.events.emit('intentCreated', group);
+        return group;
     }
 
     async remove(id: string) {
@@ -127,10 +220,19 @@ export class IntentsAgent implements ITxWriterAccountAgent {
      * from the submission queue. A hash alone does not mean the transaction is mined;
      * `process` continues polling for its receipt. Only supply a hash after submission.
      */
-    async finalizeIntent(intent: TIntent) {
+    async finalizeIntent(intent: IIntentResult) {
         $require.notNull(intent.receipt ?? intent.transactionHash, `Tx receipt or transactionHash is expected`);
         $require.notEmpty(intent.key, 'IntentKeyUndefined');
-        await this.storeReceipts.upsert(intent);
+        const pending = (await this.getIntents()).find(x => x.key === intent.key);
+        this.storeReceipts.cleanCache();
+        if (pending?.type === 'group') {
+            if (!intent.receipt) {
+                throw new Error('Group execution requires a receipt');
+            }
+            await this.storeReceipts.upsertMany([pending, ...pending.intents].map(({ key }) => ({ ...intent, key })));
+        } else {
+            await this.storeReceipts.upsert(intent);
+        }
         await this.storeIntents.remove(intent.key);
     }
 
@@ -163,7 +265,7 @@ export class IntentsAgent implements ITxWriterAccountAgent {
         // The watcher reads the current contents too, so a fast handler is not missed.
         setTimeout(async () => {
             const { error } = await $promise.caught(async () => {
-                const receipt = await $file.waitForObject<TIntent[], TEth.TxReceipt>(path, async arr => {
+                const receipt = await $file.waitForObject<IIntentResult[], TEth.TxReceipt>(path, async arr => {
                     const intent = arr.find(x => x.key === saved.key);
                     if (intent?.receipt != null) {
                         return intent.receipt;

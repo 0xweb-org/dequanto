@@ -333,7 +333,8 @@ UTest.create({
         const writer = outer().send();
         const intent = await $promise.waitForObject(async () => {
             const entries = await agent.getIntents();
-            return [null, entries.find(x => x.tx.from === account.address && !x.receipt)];
+            const item = entries.find(x => x.type === 'tx' && x.tx.from === account.address);
+            return [null, item?.type === 'tx' ? item : null];
         }, { intervalMs: 20, timeoutMs: 2_000 });
         notEq_(intent, null, 'Intent was saved');
         eq_(intent.tx.from, account.address);

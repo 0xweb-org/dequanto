@@ -133,7 +133,7 @@ class SafeServiceClientInner {
             body: {
                 "safe": safeAddress,
                 "to": txData.to,
-                "value": Number(txData.value).toString(),
+                "value": BigInt(txData.value).toString(),
                 "data": txData.data,
                 "operation": txData.operation ?? 0,
                 "gasToken": txData.gasToken,
