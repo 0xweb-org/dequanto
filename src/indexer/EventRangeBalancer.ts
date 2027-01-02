@@ -41,7 +41,12 @@ export class EventRangeBalancer {
                     if (previous != null) {
                         const observed = previous.results / previous.blocks;
                         density = density == null ? observed : (density + observed) / 2;
-                        const growthLimit = previous.blocks * 10;
+                        // Skip the 10_000-block probe if a 50_000-block page fits the target.
+                        // Keep tenfold growth for smaller probes and subsequent large pages.
+                        const sparsePage = 50_000;
+                        const growthLimit = previous.blocks >= 1_000 && density * sparsePage <= targetResults
+                            ? Math.max(previous.blocks * 10, sparsePage)
+                            : previous.blocks * 10;
                         const estimate = previous.results === 0 ? growthLimit : Math.floor(targetResults / density);
                         size = Math.max(1, Math.min(estimate, growthLimit, maxBlocks, Number.MAX_SAFE_INTEGER));
                     }

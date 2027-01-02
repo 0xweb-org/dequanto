@@ -36,11 +36,23 @@ async function fixture(results: (blocks: number, call: number) => number = () =>
 }
 
 UTest.create({
-    async 'empty pages grow tenfold and stay within the requested interval'() {
+    async 'empty pages skip the intermediate probe and stay within the requested interval'() {
         const { read, calls, starts } = await fixture();
-        await read(25_000);
-        deepEq_(calls, [1_000, 10_000, 14_000]);
-        deepEq_(starts, [1, 1_001, 11_001]);
+        await read(222_211);
+        deepEq_(calls, [1_000, 50_000, 171_211]);
+        deepEq_(starts, [1, 1_001, 51_001]);
+    },
+    'sparse probes accelerate within the density target and configured cap'() {
+        const next = (results: number, limits: EventRangeLimits = {}) => {
+            const range = new EventRangeBalancer(limits).forTopics(['A']);
+            return range.nextBlockRange({ blocks: 1_000, results });
+        };
+        eq_(next(6), 50_000);
+        eq_(next(100), 50_000);
+        eq_(next(101), 10_000);
+        eq_(next(6, { maxBlocks: 20_000 }), 20_000);
+        eq_(next(6, { targetResults: 200 }), 10_000);
+        eq_(next(50_000), 100);
     },
     async 'carries the last successful estimate across cached intervals'() {
         const { read, calls, starts, db } = await fixture();
